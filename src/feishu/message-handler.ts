@@ -13,6 +13,7 @@ import {
 } from "./runtime-config.ts";
 import { conversationKey, conversationLabel, buildPromptWithQuote, buildRequesterMarker, getCommandList, normalizeForDedupe, parseBotCommand, parseMessageInput, pruneRecentMap, stripRerunMarker, textSimilarity, NEAR_DUPLICATE_THRESHOLD } from "./messages.ts";
 import { resolveUserName } from "./user-name.ts";
+import { buildRequirementListReply } from "./requirement-list.ts";
 import { ReplyCard, resolveCardTarget } from "./reply-card.ts";
 import type { FeishuBridgeStore } from "./bridge-store.ts";
 import type { FeishuScheduleService } from "./schedule-service.ts";
@@ -311,6 +312,18 @@ export class FeishuMessageHandler {
           `上下文: ${ctxLine}`,
         ].join("\n"),
       );
+      return true;
+    }
+
+    if (command.name === "requirement-list") {
+      // 需求池只在私聊可查：群聊里回清单会给全群刷屏，且清单里可能含未公开需求
+      if (msg.chatType !== "p2p") {
+        await transport.replyText(msg.messageId, "该命令仅在私聊可用。");
+        return true;
+      }
+      // 需求池挂在会话当前工作区下，cwd 与 /status 同源
+      const { cwd } = this.conversations.getStatus(key);
+      await transport.replyText(msg.messageId, buildRequirementListReply(cwd, command.query));
       return true;
     }
 

@@ -55,6 +55,17 @@ export const FEISHU_SLASH_COMMANDS: SlashCommandSpec[] = [
   { command: "test", zh: "测试域：/test [新用例|缺口|同步|查|状态]", en: "Test domain: /test [new-case|gaps|sync|find|status]" },
   { command: "learn", zh: "学习：把反馈落成 .pi/ 下的规范改动（无参数则复盘本会话）", en: "Learn: turn feedback into .pi spec changes (no args = review this session)" },
   { command: "deploy-test", zh: "测试环境部署：/deploy-test [端名]，端名如 rust_server / quasar / quasar_h5", en: "Deploy test env: /deploy-test [target]" },
+  // --- 需求清单（桥接直接读 知识库/需求池 并回复，仅私聊）---
+  // 面板是应用级的，无法只对私聊展示；群聊里发送会在 handler 里被拒绝并提示「该命令仅在私聊可用」。
+  { command: "req-analysis", zh: "需求清单：分析中的需求（仅私聊）", en: "Requirements in analysis (DM only)" },
+  { command: "req-dev", zh: "需求清单：开发中的需求（仅私聊）", en: "Requirements in development (DM only)" },
+  { command: "req-test", zh: "需求清单：测试中的需求（仅私聊）", en: "Requirements in testing (DM only)" },
+  { command: "req-release", zh: "需求清单：待发布的需求（仅私聊）", en: "Requirements pending release (DM only)" },
+  { command: "req-p0", zh: "P0 级进行中需求清单（仅私聊）", en: "P0 requirements in progress (DM only)" },
+  { command: "req-p1", zh: "P1 级进行中需求清单（仅私聊）", en: "P1 requirements in progress (DM only)" },
+  { command: "req-p2", zh: "P2 级进行中需求清单（仅私聊）", en: "P2 requirements in progress (DM only)" },
+  { command: "req-p3", zh: "P3 级进行中需求清单（仅私聊）", en: "P3 requirements in progress (DM only)" },
+  { command: "req-by", zh: "按提出人查进行中需求：/req-by <姓名>（仅私聊）", en: "Requirements by requester: /req-by <name> (DM only)" },
 ];
 
 const API_PATH = "/open-apis/application/v7/app_slash_commands";
