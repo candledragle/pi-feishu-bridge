@@ -1,4 +1,5 @@
 import { extractTextFromInteractiveCard } from "./interactive-card.ts";
+import { parseRequirementListCommand, type RequirementListCommand } from "./requirement-list.ts";
 import type { FeishuAttachment, FeishuMessage, ParsedMessageInput } from "./types.ts";
 
 export type BotCommand =
@@ -12,7 +13,13 @@ export type BotCommand =
   | { name: "commands" }
   | { name: "delivery" }
   | { name: "config"; key?: string; value?: string; clearTarget?: string }
-  | { name: "restart"; force?: boolean };
+  | { name: "restart"; force?: boolean }
+  /**
+   * 需求清单九条命令（`/req-analysis` … `/req-by <姓名>`）。
+   * 判别字段是 `name`，与既有分支一致；`query` 直接放已解析出的筛选意图，
+   * 避免 handler 里再解析一次文本。
+   */
+  | { name: "requirement-list"; query: RequirementListCommand };
 
 type PostBody = {
   title?: string;
@@ -190,6 +197,9 @@ export function parseBotCommand(text: string): BotCommand | undefined {
   if (workspaceMatch) {
     return { name: "workspace", path: workspaceMatch[1]?.trim() };
   }
+  // 需求清单：/req-analysis、/req-dev、/req-test、/req-release、/req-p0~p3、/req-by <姓名>
+  const requirementList = parseRequirementListCommand(trimmed);
+  if (requirementList) return { name: "requirement-list", query: requirementList };
   const configMatch = trimmed.match(/^\/config(?:\s+(.+))?$/s);
   if (configMatch) {
     const rest = (configMatch[1] || "").trim();
@@ -221,6 +231,14 @@ export function getCommandList(): string {
     "/config <key> <value> — 设置白名单配置并立即生效",
     "/config clear [key|all] — 清除 runtime overrides",
     "/commands — 显示命令列表",
+    "",
+    "【需求清单（仅私聊）】",
+    "/req-analysis — 分析中的需求清单",
+    "/req-dev — 开发中的需求清单",
+    "/req-test — 测试中的需求清单",
+    "/req-release — 待发布的需求清单",
+    "/req-p0 /req-p1 /req-p2 /req-p3 — 按优先级 P0~P3 列进行中需求",
+    "/req-by <姓名> — 按需求提出人列进行中需求",
     "",
     "【Pi 流程命令】交回 Pi 执行（仅 Pi runtime，见 .pi/extensions/knowledge-flow）",
     "/learn [反馈原文] — 把反馈落成 .pi/ 下的规范改动（无参数则复盘本会话）",
