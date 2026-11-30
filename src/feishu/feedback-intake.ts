@@ -52,6 +52,14 @@ function flattenField(value: unknown): string {
   return "";
 }
 
+/** 时间戳兜底：数字 / 纯数字串 → ISO；其它原样返回 */
+function normalizeTimestamp(value: unknown): string | undefined {
+  if (typeof value === "number") return new Date(value).toISOString();
+  const text = flattenField(value);
+  if (!text) return undefined;
+  return /^\d{10,13}$/.test(text) ? new Date(Number(text)).toISOString() : text;
+}
+
 /** 解析 search 接口返回的 items（字段名是中文，直接按名取） */
 export function parseFeedbackRecords(raw: unknown): FeedbackRecord[] {
   const items = (raw as { data?: { items?: unknown } })?.data?.items;
@@ -64,12 +72,13 @@ export function parseFeedbackRecords(raw: unknown): FeedbackRecord[] {
     const fields = rec.fields ?? {};
     const desc = flattenField(fields["问题描述"]) || "未填写问题描述";
     const ts = fields["反馈时间"];
+    // 实测「反馈时间」返回的是字符串形式的时间戳（"1791447120000"），数字与数字串都要认
     out.push({
       recordId,
       desc,
       type: flattenField(fields["类型"]) || undefined,
       progress: flattenField(fields["进展"]) || undefined,
-      reportedAt: typeof ts === "number" ? new Date(ts).toISOString() : flattenField(ts) || undefined,
+      reportedAt: normalizeTimestamp(ts),
     });
   }
   return out;

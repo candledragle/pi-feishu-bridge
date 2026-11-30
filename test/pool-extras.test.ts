@@ -77,7 +77,7 @@ test("TC-POOL-15 feedback 记录解析：富文本数组/缺字段回退/非数�
     data: {
       items: [
         { record_id: "rec1", fields: { 问题描述: [{ type: "text", text: "闪退" }], 类型: "Bug反馈", 反馈时间: 1790000000000 } },
-        { record_id: "rec2", fields: { 问题描述: "登录失败" } },
+        { record_id: "rec2", fields: { 问题描述: "登录失败", 反馈时间: "1791447120000" } },
         { fields: { 问题描述: "没有记录ID要跳过" } },
       ],
     },
@@ -87,6 +87,8 @@ test("TC-POOL-15 feedback 记录解析：富文本数组/缺字段回退/非数�
   assert.equal(records[0].type, "Bug反馈");
   assert.ok(records[0].reportedAt?.startsWith("2026-"));
   assert.equal(records[1].desc, "登录失败");
+  // 实测 fields 里「反馈时间」是字符串时间戳，必须也能转成 ISO
+  assert.ok(records[1].reportedAt?.startsWith("2026-"), `字符串时间戳没转成 ISO：${records[1].reportedAt}`);
   assert.deepEqual(parseFeedbackRecords({}), []);
 });
 
