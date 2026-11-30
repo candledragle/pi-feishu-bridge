@@ -171,7 +171,7 @@ function allocateNeedId(poolRoot: string, name: string, now: Date): string {
 /** 建一条「规划中」的任务，返回需求ID 与目录 */
 export function createPlannedTask(
   poolRoot: string,
-  input: { desc: string; pool: PoolName; requester?: string; now: Date },
+  input: { desc: string; pool: PoolName; requester?: string; requesterName?: string; now: Date },
 ): { ok: boolean; id?: string; dir?: string; error?: string } {
   const name = shortenName(input.desc);
   const id = allocateNeedId(poolRoot, name, input.now);
@@ -184,8 +184,9 @@ export function createPlannedTask(
     features: [],
     owner_product: "",
     owner_dev: "",
-    requester: "",
-    requester_name: input.requester || "",
+    // requester 存 open_id（建群拉人要用），requester_name 存姓名（展示用）；老调用只传 requester 时两边都记
+    requester: input.requester || "",
+    requester_name: input.requesterName || input.requester || "",
     requester_at: nowIso,
     created_at: nowIso,
     files: ["01-需求.md"],
@@ -206,7 +207,7 @@ export function createPlannedTask(
         `- 需求ID：${id}`,
         `- 任务池：${input.pool}`,
         `- 状态：规划中`,
-        `- 提出人：${input.requester || "未记录"}`,
+        `- 提出人：${input.requesterName || input.requester || "未记录"}`,
         "",
         "## 1、需求原文",
         "",
@@ -302,18 +303,30 @@ export function promoteToVersion(
   ids: string[],
   version: string,
   now: Date,
-): { promoted: string[]; failed: Array<{ id: string; error: string }> } {
+): { promoted: string[]; already: string[]; failed: Array<{ id: string; error: string }> } {
   const promoted: string[] = [];
+  // 已经推进过（卡片被重复点击、或多人同时点）：不算失败，只提示「无需重复推进」
+  const already: string[] = [];
   const failed: Array<{ id: string; error: string }> = [];
   for (const id of ids) {
     const from = join(poolRoot, PLANNING_STAGE_DIR, id);
     if (!existsSync(join(from, "manifest.json"))) {
-      failed.push({ id, error: "规划中找不到该任务" });
+      const movedTo = REQUIREMENT_STATUS_DIRS.find((stage) =>
+        existsSync(join(poolRoot, stage, id, "manifest.json")),
+      );
+      if (movedTo) {
+        already.push(`${id}（已在${movedTo}）`);
+      } else {
+        failed.push({ id, error: "规划中找不到该任务，可能已被删除" });
+      }
       continue;
     }
     const to = join(poolRoot, "分析中", id);
     if (existsSync(to)) {
-      failed.push({ id, error: "分析中已存在同名需求" });
+      const existed = readManifest(to);
+      const existedVersion = String(existed?.version ?? "");
+      if (existedVersion === version) already.push(`${id}（已在 ${version} 的分析中）`);
+      else failed.push({ id, error: `分析中已存在同名需求${existedVersion ? `（版本 ${existedVersion}）` : ""}` });
       continue;
     }
     const data = readManifest(from);
@@ -335,7 +348,7 @@ export function promoteToVersion(
       failed.push({ id, error: err instanceof Error ? err.message : String(err) });
     }
   }
-  return { promoted, failed };
+  return { promoted, already, failed };
 }
 
 /** 版本清单：聚合四个阶段里 manifest.version，按版本号倒序 */
@@ -379,7 +392,12 @@ export function formatVersionList(items: Array<{ version: string; count: number;
 }
 
 /** 命令执行入口：返回给用户的文本；写操作失败时把原因原样告诉用户 */
-export function runPoolCommand(cwd: string, command: PoolCommand, requester?: string): string {
+export function runPoolCommand(
+  cwd: string,
+  command: PoolCommand,
+  requester?: string,
+  requesterOpenId?: string,
+): string {
   const pool = resolvePoolRoot(cwd);
   if (!pool.ok) return pool.message;
   switch (command.kind) {
@@ -387,7 +405,8 @@ export function runPoolCommand(cwd: string, command: PoolCommand, requester?: st
       const created = createPlannedTask(pool.root, {
         desc: command.desc,
         pool: command.pool,
-        requester,
+        requester: requesterOpenId,
+        requesterName: requester,
         now: new Date(),
       });
       if (!created.ok) return created.error;
@@ -406,6 +425,7 @@ export function runPoolCommand(cwd: string, command: PoolCommand, requester?: st
       if (result.promoted.length > 0) {
         lines.push(`已推进到 ${command.version}（状态：分析中）：${result.promoted.join("、")}`);
       }
+      for (const dup of result.already) lines.push(`= ${dup}，无需重复推进`);
       for (const fail of result.failed) lines.push(`✗ ${fail.id}：${fail.error}`);
       return lines.join("\n") || "没有可推进的任务。";
     }
@@ -429,7 +449,7 @@ export function poolRootOf(cwd: string): string | undefined {
 export function findNeedBrief(
   poolRoot: string,
   needId: string,
-): { id: string; name: string; desc: string; dir: string } | undefined {
+): { id: string; name: string; desc: string; dir: string; requester?: string } | undefined {
   for (const stage of [PLANNING_STAGE_DIR, ...REQUIREMENT_STATUS_DIRS]) {
     const dir = join(poolRoot, stage, needId);
     const data = readManifest(dir);
@@ -445,6 +465,7 @@ export function findNeedBrief(
       name: String(data.name ?? needId),
       desc,
       dir,
+      requester: typeof data.requester === "string" && data.requester ? data.requester : undefined,
     };
   }
   return undefined;

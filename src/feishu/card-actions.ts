@@ -71,13 +71,17 @@ export function createCardActionHandler(
       if (result.promoted.length > 0) {
         lines.push(`已推进到 ${poolPush.version}（状态：分析中）：${result.promoted.join("、")}`);
       }
+      for (const dup of result.already) lines.push(`= ${dup}，无需重复推进`);
       for (const fail of result.failed) lines.push(`✗ ${fail.id}：${fail.error}`);
       // 推进成功的逐条建群并 @所有人（失败只提示，不回滚推进结果）
       for (const id of result.promoted) {
         const brief = findNeedBrief(root, id);
         if (!brief) continue;
         const groupName = buildGroupName(new Date(), brief.name);
-        const created = await createRequirementGroup(transport, { name: groupName });
+        const members = Array.from(
+          new Set([action.operatorOpenId, brief.requester ?? ""].filter(Boolean)),
+        );
+        const created = await createRequirementGroup(transport, { name: groupName, memberOpenIds: members });
         if (!created.ok) {
           lines.push(`✗ ${id} 建群失败：${created.error}`);
           continue;
@@ -94,6 +98,7 @@ export function createCardActionHandler(
         debugLog("feishu.pool.group_created", { id, chatId: created.chatId, ok: sent.ok });
       }
       if (chatId) await transport.sendText(chatId, lines.join("\n") || "没有可推进的任务。");
+      debugLog("feishu.pool.card_pushed", { ids: poolPush.ids, version: poolPush.version, lines: lines.length });
       return;
     }
 

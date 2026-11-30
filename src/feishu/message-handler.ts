@@ -379,7 +379,7 @@ export class FeishuMessageHandler {
         return true;
       }
 
-      const text = runPoolCommand(cwd, command.command, requesterName);
+      const text = runPoolCommand(cwd, command.command, requesterName, msg.senderOpenId);
       await transport.replyText(msg.messageId, text);
 
       // 推进成功后自动建群并 @所有人 说明背景（失败只补一条提示，不改变推进结果）
@@ -389,6 +389,7 @@ export class FeishuMessageHandler {
           cwd,
           command.command.ids,
           command.command.version,
+          [msg.senderOpenId],
         );
         if (groupLines.length > 0) {
           await transport.replyText(msg.messageId, groupLines.join("\n"));
@@ -618,6 +619,7 @@ export async function provisionGroupsFor(
   cwd: string,
   ids: string[],
   version: string,
+  memberOpenIds: string[] = [],
 ): Promise<string[]> {
   const root = poolRootOf(cwd);
   if (!root) return [];
@@ -626,7 +628,9 @@ export async function provisionGroupsFor(
     const brief = findNeedBrief(root, id);
     if (!brief) continue;
     const groupName = buildGroupName(new Date(), brief.name);
-    const created = await createRequirementGroup(transport, { name: groupName });
+    // 拉人：推送人 + 需求提出人（去重、过滤空）。只建不加人的群等于白建，用户根本看不到
+    const members = Array.from(new Set([...memberOpenIds, brief.requester ?? ""].filter(Boolean)));
+    const created = await createRequirementGroup(transport, { name: groupName, memberOpenIds: members });
     if (!created.ok) {
       // 把失败原因写进 manifest，事后不用翻日志也能查（键 group_error）
       setNeedGroupError(brief.dir, created.error);

@@ -16,6 +16,7 @@ import {
   parsePoolCommand,
   readPoolTasks,
   promoteToVersion,
+  findNeedBrief,
   runPoolCommand,
   shortenName,
 } from "../src/feishu/requirement-pool.ts";
@@ -198,4 +199,56 @@ test("TC-POOL-11 短名压缩：去标点、截断 20 字、空描述兜底", ()
   assert.equal(shortenName("  麦位静音后，对方仍能听见！ "), "麦位静音后对方仍能听见");
   assert.equal(shortenName("一二三四五六七八九十一二三四五六七八九十KEEP"), "一二三四五六七八九十一二三四五六七八九十");
   assert.equal(shortenName("！！！"), "未命名任务");
+});
+
+test("TC-POOL-17 重复推进不算失败：已在其它阶段回「已在<阶段>」，同阶段不同版本才算冲突", () => {
+  const root = makePool();
+  const created = createPlannedTask(root, {
+    desc: "重复点击场景",
+    pool: "临时池",
+    now: new Date("2026-11-30T01:00:00.000Z"),
+  });
+  const first = promoteToVersion(root, [created.id], "1.2.0", new Date("2026-11-30T02:00:00.000Z"));
+  assert.deepEqual(first.promoted, [created.id]);
+  assert.deepEqual(first.already, []);
+
+  // 卡片被重复点击：任务已在 分析中，不应报错
+  const again = promoteToVersion(root, [created.id], "1.2.0", new Date());
+  assert.deepEqual(again.promoted, []);
+  assert.deepEqual(again.failed, []);
+  assert.equal(again.already.length, 1);
+  assert.ok(again.already[0].includes("已在分析中"));
+
+  // 规划中 与分析中 同时存在同 ID 且版本不同 → 必须报冲突，不能静默覆盖
+  const clashId = "R-20261130-冲突";
+  mkdirSync(join(root, "规划中", clashId), { recursive: true });
+  writeFileSync(
+    join(root, "规划中", clashId, "manifest.json"),
+    JSON.stringify({ id: clashId, name: "冲突", stage: "规划中", pool: "临时池" }),
+  );
+  mkdirSync(join(root, "分析中", clashId), { recursive: true });
+  writeFileSync(
+    join(root, "分析中", clashId, "manifest.json"),
+    JSON.stringify({ id: clashId, name: "冲突", stage: "分析中", version: "0.9.0" }),
+  );
+  const clash = promoteToVersion(root, [clashId], "9.9.9", new Date());
+  assert.deepEqual(clash.already, []);
+  assert.equal(clash.failed.length, 1);
+  assert.ok(clash.failed[0].error.includes("0.9.0"));
+});
+
+test("TC-POOL-18 findNeedBrief 带出提出人 open_id，供建群拉人", () => {
+  const root = makePool();
+  const created = createPlannedTask(root, {
+    desc: "带提出人",
+    pool: "版本池",
+    requester: "ou_test_requester",
+    now: new Date("2026-11-30T01:00:00.000Z"),
+  });
+  const brief = findNeedBrief(root, created.id);
+  assert.ok(brief);
+  assert.equal(brief?.requester, "ou_test_requester");
+  // 分析中也能找到（推进后 /pool-push 重复提交时用它判断阶段）
+  promoteToVersion(root, [created.id], "1.0.0", new Date());
+  assert.equal(findNeedBrief(root, created.id)?.requester, "ou_test_requester");
 });
