@@ -8,7 +8,7 @@
  * - 本模块是唯一写需求池的地方，写入一律「临时文件 + rename」保证不出现半截 manifest。
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { debugLog } from "./debug.ts";
 import {
   REQUIREMENT_POOL_SEGMENTS,
@@ -451,6 +451,22 @@ export function findNeedBrief(
 }
 
 /** 把建好的群 ID 写回 manifest；失败只记日志，不影响推进结果 */
+/**
+ * 记录建群失败原因，便于排查（不改 stage，只加 group_error 键）
+ */
+export function setNeedGroupError(needDir: string, error: string): void {
+  const file = join(needDir, "manifest.json");
+  try {
+    const text = readFileSync(file, "utf8");
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    parsed.group_error = error.slice(0, 200);
+    parsed.updated_at = new Date().toISOString();
+    writeFileAtomic(file, `${JSON.stringify(parsed, null, 2)}\n`);
+  } catch {
+    debugLog("feishu.pool.group_error_write_failed", { needDir });
+  }
+}
+
 export function setNeedGroupChat(needDir: string, chatId: string): boolean {
   const data = readManifest(needDir);
   if (!data) return false;

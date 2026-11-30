@@ -7,6 +7,7 @@
  * - 群名里的时间取推进会那天（本地时区），格式 `YYYY-MM-DD-需求名称`。
  */
 import type { FeishuTransport } from "./transport.ts";
+import { debugLog } from "./debug.ts";
 
 /** 群名长度上限（飞书群名 60 字，留余量给日期前缀） */
 const MAX_GROUP_NAME = 60;
@@ -43,6 +44,8 @@ export async function createRequirementGroup(
   input: { name: string; memberOpenIds?: string[] },
 ): Promise<GroupProvisionResult> {
   const members = (input.memberOpenIds ?? []).filter(Boolean);
+  // 重试一次：本机到飞书偶发 TLS/连接超时，首次失败不代表权限或参数问题
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
   try {
     const res = await transport.requestApi<{ code?: number; msg?: string; data?: { chat_id?: string } }>({
       url: "/open-apis/im/v1/chats",
@@ -57,16 +60,29 @@ export async function createRequirementGroup(
     });
     const chatId = res?.data?.chat_id;
     if (!chatId) {
-      return { ok: false, error: `建群失败：${res?.msg || "返回里没有 chat_id"}` };
+      const reason = res?.msg || `返回里没有 chat_id（code=${res?.code ?? "?"}）`;
+      debugLog("feishu.group.create_failed", { name: input.name, attempt, reason });
+      if (attempt < 2) continue;
+      return { ok: false, error: `建群失败：${reason}` };
     }
+    debugLog("feishu.group.created", {
+      name: input.name,
+      attempt,
+      chatId,
+      members: members.length,
+    });
     return { ok: true, chatId };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    debugLog("feishu.group.create_throw", { name: input.name, attempt, message });
+    if (attempt < 2) continue;
     const hint = /230002|no permission|Forbidden/i.test(message)
       ? "（需要在开发者后台给应用开通 im:chat.create 与 im:chat.members:write_only 并发布版本）"
       : "";
     return { ok: false, error: `建群失败：${message}${hint}` };
   }
+  }
+  return { ok: false, error: "建群失败：未执行" };
 }
 
 /** 群内发一条纯文本（@所有人 用 `<at user_id="all">`） */

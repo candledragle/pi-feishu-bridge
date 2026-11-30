@@ -20,6 +20,7 @@ import {
   readPoolTasks,
   runPoolCommand,
   setNeedGroupChat,
+  setNeedGroupError,
 } from "./requirement-pool.ts";
 import { buildPoolPushCard } from "./pool-cards.ts";
 import { syncFeedbackToPool } from "./feedback-intake.ts";
@@ -627,7 +628,9 @@ export async function provisionGroupsFor(
     const groupName = buildGroupName(new Date(), brief.name);
     const created = await createRequirementGroup(transport, { name: groupName });
     if (!created.ok) {
-      lines.push(`✗ ${id} 建群失败：${created.error}`);
+      // 把失败原因写进 manifest，事后不用翻日志也能查（键 group_error）
+      setNeedGroupError(brief.dir, created.error);
+      lines.push(`✗ ${id} ${created.error}`);
       continue;
     }
     setNeedGroupChat(brief.dir, created.chatId);
