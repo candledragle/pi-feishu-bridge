@@ -19,6 +19,14 @@ import { debugLog } from "./debug.ts";
 import { loadConfig } from "./config.ts";
 import { setRuntimeConfig } from "./runtime-config.ts";
 import { isScheduleActionValue } from "./schedule-cards.ts";
+import { parsePoolPushActionValue } from "./pool-cards.ts";
+import { findNeedBrief, poolRootOf, promoteToVersion, setNeedGroupChat } from "./requirement-pool.ts";
+import {
+  buildAnnouncementText,
+  buildGroupName,
+  createRequirementGroup,
+  sendGroupAnnouncement,
+} from "./group-provision.ts";
 import { parseStopTaskActionValue } from "./reply-card.ts";
 import type { ConversationRuntime } from "./runtime.ts";
 import type { FeishuScheduleService } from "./schedule-service.ts";
@@ -45,6 +53,48 @@ export function createCardActionHandler(
         });
         return;
       }
+    }
+
+    // 任务池「推进到版本」卡片提交：表单字段在 formValue 里（飞书 form_submit 的形态）
+    const poolPush = parsePoolPushActionValue(action.formValue ?? action.value);
+    if (poolPush) {
+      if (!transport) return;
+      const chatId = action.chatId;
+      // daemon 的工作目录就是工作区根，卡片回调里没有会话 key，用 process.cwd() 找需求池
+      const root = poolRootOf(process.cwd());
+      if (!root) {
+        if (chatId) await transport.sendText(chatId, "当前工作区下没有 知识库/需求池，无法推进。");
+        return;
+      }
+      const result = promoteToVersion(root, poolPush.ids, poolPush.version, new Date());
+      const lines: string[] = [];
+      if (result.promoted.length > 0) {
+        lines.push(`已推进到 ${poolPush.version}（状态：分析中）：${result.promoted.join("、")}`);
+      }
+      for (const fail of result.failed) lines.push(`✗ ${fail.id}：${fail.error}`);
+      // 推进成功的逐条建群并 @所有人（失败只提示，不回滚推进结果）
+      for (const id of result.promoted) {
+        const brief = findNeedBrief(root, id);
+        if (!brief) continue;
+        const groupName = buildGroupName(new Date(), brief.name);
+        const created = await createRequirementGroup(transport, { name: groupName });
+        if (!created.ok) {
+          lines.push(`✗ ${id} 建群失败：${created.error}`);
+          continue;
+        }
+        setNeedGroupChat(brief.dir, created.chatId);
+        const sent = await sendGroupAnnouncement(
+          transport,
+          created.chatId,
+          buildAnnouncementText({ id: brief.id, name: brief.name, desc: brief.desc.slice(0, 1200) }),
+        );
+        lines.push(
+          sent.ok ? `已建群「${groupName}」并 @所有人（${id}）` : `已建群「${groupName}」，但群内消息失败：${sent.error}`,
+        );
+        debugLog("feishu.pool.group_created", { id, chatId: created.chatId, ok: sent.ok });
+      }
+      if (chatId) await transport.sendText(chatId, lines.join("\n") || "没有可推进的任务。");
+      return;
     }
 
     // feishu_ask 选择题：记录答案并原地刷新同一张卡

@@ -66,6 +66,14 @@ export const FEISHU_SLASH_COMMANDS: SlashCommandSpec[] = [
   { command: "req-p2", zh: "P2 级进行中需求清单（仅私聊）", en: "P2 requirements in progress (DM only)" },
   { command: "req-p3", zh: "P3 级进行中需求清单（仅私聊）", en: "P3 requirements in progress (DM only)" },
   { command: "req-by", zh: "按提出人查进行中需求：/req-by <姓名>（仅私聊）", en: "Requirements by requester: /req-by <name> (DM only)" },
+  // --- 任务池（临时池 / 版本池，桥接直接读写 知识库/需求池，仅私聊）---
+  { command: "pool-new", zh: "新建临时池任务：/pool-new <一句话描述>（仅私聊）", en: "New temp-pool task: /pool-new <desc> (DM only)" },
+  { command: "pool-temp", zh: "临时池任务清单（仅私聊）", en: "Temp-pool task list (DM only)" },
+  { command: "pool-version", zh: "版本池任务清单（仅私聊）", en: "Version-pool task list (DM only)" },
+  { command: "pool-push", zh: "推进到版本：/pool-push <需求ID...> <版本号>（仅私聊）", en: "Promote tasks: /pool-push <ids...> <version> (DM only)" },
+  { command: "pool-move", zh: "任务换池：/pool-move <需求ID> <临时池|版本池>（仅私聊）", en: "Move task between pools: /pool-move <id> <pool> (DM only)" },
+  { command: "version-list", zh: "版本清单：各版本需求数与状态分布（仅私聊）", en: "Version list with counts (DM only)" },
+  { command: "pool-sync", zh: "从 feedback 机器人拉新问题入版本池（仅私聊）", en: "Pull new feedback records into the version pool (DM only)" },
 ];
 
 const API_PATH = "/open-apis/application/v7/app_slash_commands";

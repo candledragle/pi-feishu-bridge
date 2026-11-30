@@ -1,5 +1,6 @@
 import { extractTextFromInteractiveCard } from "./interactive-card.ts";
 import { parseRequirementListCommand, type RequirementListCommand } from "./requirement-list.ts";
+import { parsePoolCommand, type PoolCommand } from "./requirement-pool.ts";
 import type { FeishuAttachment, FeishuMessage, ParsedMessageInput } from "./types.ts";
 
 export type BotCommand =
@@ -20,7 +21,12 @@ export type BotCommand =
    * 判别字段是 `name`，与既有分支一致；`query` 直接放已解析出的筛选意图，
    * 避免 handler 里再解析一次文本。
    */
-  | { name: "requirement-list"; query: RequirementListCommand };
+  | { name: "requirement-list"; query: RequirementListCommand }
+  /**
+   * 任务池命令（`/pool-new` … `/version-list`）。
+   * 与需求清单同样是判别字段 `name` + 已解析命令对象，避免 handler 二次解析文本。
+   */
+  | { name: "requirement-pool"; command: PoolCommand };
 
 type PostBody = {
   title?: string;
@@ -205,6 +211,9 @@ export function parseBotCommand(text: string): BotCommand | undefined {
   // 需求清单：/req-analysis、/req-dev、/req-test、/req-release、/req-p0~p3、/req-by <姓名>
   const requirementList = parseRequirementListCommand(trimmed);
   if (requirementList) return { name: "requirement-list", query: requirementList };
+  // 任务池：/pool-new、/pool-temp、/pool-version、/pool-push、/pool-move、/version-list
+  const poolCommand = parsePoolCommand(trimmed);
+  if (poolCommand) return { name: "requirement-pool", command: poolCommand };
   const configMatch = trimmed.match(/^\/config(?:\s+(.+))?$/s);
   if (configMatch) {
     const rest = (configMatch[1] || "").trim();

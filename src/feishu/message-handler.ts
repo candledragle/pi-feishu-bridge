@@ -14,6 +14,21 @@ import {
 import { conversationKey, conversationLabel, buildPromptWithQuote, buildRequesterMarker, getCommandList, normalizeForDedupe, parseBotCommand, parseMessageInput, pruneRecentMap, stripRerunMarker, textSimilarity, NEAR_DUPLICATE_THRESHOLD } from "./messages.ts";
 import { resolveUserName } from "./user-name.ts";
 import { buildRequirementListReply } from "./requirement-list.ts";
+import {
+  findNeedBrief,
+  poolRootOf,
+  readPoolTasks,
+  runPoolCommand,
+  setNeedGroupChat,
+} from "./requirement-pool.ts";
+import { buildPoolPushCard } from "./pool-cards.ts";
+import { syncFeedbackToPool } from "./feedback-intake.ts";
+import {
+  buildAnnouncementText,
+  buildGroupName,
+  createRequirementGroup,
+  sendGroupAnnouncement,
+} from "./group-provision.ts";
 import { ReplyCard, resolveCardTarget } from "./reply-card.ts";
 import type { FeishuBridgeStore } from "./bridge-store.ts";
 import type { FeishuScheduleService } from "./schedule-service.ts";
@@ -327,6 +342,60 @@ export class FeishuMessageHandler {
       return true;
     }
 
+    if (command.name === "requirement-pool") {
+      // 池子命令会写需求池、建群，同样只在私聊执行，群聊里不响应
+      if (msg.chatType !== "p2p") {
+        await transport.replyText(msg.messageId, "该命令仅在私聊可用。");
+        return true;
+      }
+      const { cwd } = this.conversations.getStatus(key);
+      const requesterName = await resolveUserName(msg.senderOpenId, loadConfig());
+
+      // /pool-sync：拉 feedback 多维表格入版本池（需要 bitable 读权限）
+      if (command.command.kind === "sync") {
+        const root = poolRootOf(cwd);
+        if (!root) {
+          await transport.replyText(msg.messageId, "当前工作区下没有 知识库/需求池，无法入池。");
+          return true;
+        }
+        await transport.replyText(msg.messageId, await syncFeedbackToPool(transport, cwd, root));
+        return true;
+      }
+
+      // 不带参数 /pool-push：发勾选卡片（勾选只能靠卡片控件）
+      if (command.command.kind === "card") {
+        const root = poolRootOf(cwd);
+        const tasks = root ? readPoolTasks(root) : [];
+        const card = buildPoolPushCard(tasks);
+        if (!card) {
+          await transport.replyText(
+            msg.messageId,
+            "规划中没有可推进的任务。先用 /pool-new <描述> 建一条。",
+          );
+          return true;
+        }
+        await transport.createCard(msg.chatId, card);
+        return true;
+      }
+
+      const text = runPoolCommand(cwd, command.command, requesterName);
+      await transport.replyText(msg.messageId, text);
+
+      // 推进成功后自动建群并 @所有人 说明背景（失败只补一条提示，不改变推进结果）
+      if (command.command.kind === "push") {
+        const groupLines = await provisionGroupsFor(
+          transport,
+          cwd,
+          command.command.ids,
+          command.command.version,
+        );
+        if (groupLines.length > 0) {
+          await transport.replyText(msg.messageId, groupLines.join("\n"));
+        }
+      }
+      return true;
+    }
+
     if (command.name === "delivery") {
       // 该配置是全局的（runtime-overrides.json），群聊里改会连带影响所有人，所以限私聊
       if (msg.chatType !== "p2p") {
@@ -535,4 +604,44 @@ export function buildPrompt(
     .join("\n");
   const label = conversationLabel(msg);
   return label ? `${label} ${marked}` : marked;
+}
+
+/**
+ * 推进到版本后为每条需求建群并 @所有人。
+ *
+ * 只对「推进成功、现在能在分析中找到」的需求建群；某个群建失败不阻断其它群，
+ * 逐条结果回给用户，避免静默失败。
+ */
+export async function provisionGroupsFor(
+  transport: FeishuTransport,
+  cwd: string,
+  ids: string[],
+  version: string,
+): Promise<string[]> {
+  const root = poolRootOf(cwd);
+  if (!root) return [];
+  const lines: string[] = [];
+  for (const id of ids) {
+    const brief = findNeedBrief(root, id);
+    if (!brief) continue;
+    const groupName = buildGroupName(new Date(), brief.name);
+    const created = await createRequirementGroup(transport, { name: groupName });
+    if (!created.ok) {
+      lines.push(`✗ ${id} 建群失败：${created.error}`);
+      continue;
+    }
+    setNeedGroupChat(brief.dir, created.chatId);
+    const sent = await sendGroupAnnouncement(
+      transport,
+      created.chatId,
+      buildAnnouncementText({ id: brief.id, name: brief.name, desc: brief.desc.slice(0, 1200) }),
+    );
+    lines.push(
+      sent.ok
+        ? `已建群「${groupName}」并 @所有人（需求 ${id}，版本 ${version}）`
+        : `已建群「${groupName}」，但群内消息发送失败：${sent.error}`,
+    );
+    debugLog("feishu.pool.group_created", { id, chatId: created.chatId, ok: sent.ok });
+  }
+  return lines;
 }

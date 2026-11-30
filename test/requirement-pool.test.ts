@@ -1,0 +1,201 @@
+/**
+ * 任务池（临时池 / 版本池）纯逻辑用例。
+ * 覆盖：命令解析、建任务、列池、换池、推进版本、版本清单。
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  createPlannedTask,
+  formatPoolList,
+  formatVersionList,
+  listVersions,
+  moveTaskToPool,
+  parsePoolCommand,
+  readPoolTasks,
+  promoteToVersion,
+  runPoolCommand,
+  shortenName,
+} from "../src/feishu/requirement-pool.ts";
+import { parseBotCommand } from "../src/feishu/messages.ts";
+
+const roots: string[] = [];
+
+/** 建一个临时需求池根目录（只含 知识库/需求池 两层） */
+function makePool(): string {
+  const base = mkdtempSync(join(tmpdir(), "pi-pool-"));
+  roots.push(base);
+  const root = join(base, "需求池");
+  for (const stage of ["规划中", "分析中", "开发中", "测试中", "待发布"]) {
+    mkdirSync(join(root, stage), { recursive: true });
+  }
+  return root;
+}
+
+test.after(() => {
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true });
+});
+
+test("TC-POOL-01 命令解析：六条命令与非法输入", () => {
+  assert.deepEqual(parsePoolCommand("/pool-new 房间麦位掉线"), { kind: "new", pool: "临时池", desc: "房间麦位掉线" });
+  assert.equal(parsePoolCommand("/pool-new"), undefined, "缺描述要判非法，交给上层提示用法");
+  assert.deepEqual(parsePoolCommand("/pool-temp"), { kind: "list", pool: "临时池" });
+  assert.deepEqual(parsePoolCommand("/pool-version"), { kind: "list", pool: "版本池" });
+  assert.deepEqual(parsePoolCommand("/pool-push R-a R-b 1.2.0"), {
+    kind: "push",
+    ids: ["R-a", "R-b"],
+    version: "1.2.0",
+  });
+  assert.equal(parsePoolCommand("/pool-push R-a"), undefined, "只有一个参数时缺版本号");
+  assert.deepEqual(parsePoolCommand("/pool-move R-a 版本池"), { kind: "move", id: "R-a", pool: "版本池" });
+  assert.equal(parsePoolCommand("/pool-move R-a 分析中"), undefined, "池名不合法要拒绝");
+  assert.deepEqual(parsePoolCommand("/version-list"), { kind: "versions" });
+  // 必须带前导斜杠：普通文本里的 pool-new 不能被当命令
+  assert.equal(parsePoolCommand("pool-new 描述"), undefined);
+  assert.equal(parsePoolCommand("《/pool-temp》"), undefined);
+});
+
+test("TC-POOL-02 经 parseBotCommand 分发，且不抢既有命令", () => {
+  const cmd = parseBotCommand("/pool-temp");
+  assert.equal((cmd as any)?.name, "requirement-pool");
+  assert.deepEqual((cmd as any)?.command, { kind: "list", pool: "临时池" });
+  assert.equal((parseBotCommand("/req-dev") as any)?.name, "requirement-list");
+  assert.equal((parseBotCommand("/new") as any)?.name, "new");
+});
+
+test("TC-POOL-03 建任务：目录、manifest 字段与 01-需求.md", () => {
+  const root = makePool();
+  const now = new Date("2026-11-30T06:00:00.000Z");
+  const created = createPlannedTask(root, { desc: "麦位静音后仍能听见声音！", pool: "临时池", requester: "黄智样", now });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  assert.match(created.id, /^R-20261130-麦位静音后仍能听见声音$/);
+  const manifest = JSON.parse(readFileSync(join(created.dir, "manifest.json"), "utf8"));
+  assert.equal(manifest.stage, "规划中");
+  assert.equal(manifest.pool, "临时池");
+  assert.equal(manifest.requester_name, "黄智样");
+  assert.deepEqual(manifest.ends, ["proto"]);
+  assert.ok(existsSync(join(created.dir, "01-需求.md")));
+  assert.match(readFileSync(join(created.dir, "01-需求.md"), "utf8"), /麦位静音后仍能听见声音/);
+});
+
+test("TC-POOL-04 建任务：同日同名自动加序号，且不留临时文件", () => {
+  const root = makePool();
+  const now = new Date("2026-11-30T06:00:00.000Z");
+  const a = createPlannedTask(root, { desc: "重复任务", pool: "临时池", now });
+  const b = createPlannedTask(root, { desc: "重复任务", pool: "临时池", now });
+  assert.equal(a.ok && b.ok, true);
+  if (!a.ok || !b.ok) return;
+  assert.equal(a.id, "R-20261130-重复任务");
+  assert.equal(b.id, "R-20261130-重复任务-2");
+  const files = readdirSync(a.dir);
+  assert.deepEqual(files.sort(), ["01-需求.md", "manifest.json"], "原子写不应留下 .tmp");
+});
+
+test("TC-POOL-05 列池：按池过滤、创建时间倒序", () => {
+  const root = makePool();
+  const early = new Date("2026-11-29T01:00:00.000Z");
+  const late = new Date("2026-11-30T01:00:00.000Z");
+  createPlannedTask(root, { desc: "旧任务", pool: "临时池", now: early });
+  createPlannedTask(root, { desc: "新任务", pool: "临时池", now: late });
+  createPlannedTask(root, { desc: "版本任务", pool: "版本池", now: late });
+  const temp = readPoolTasks(root, "临时池");
+  assert.deepEqual(temp.map((t) => t.name), ["新任务", "旧任务"]);
+  const version = readPoolTasks(root, "版本池");
+  assert.deepEqual(version.map((t) => t.name), ["版本任务"]);
+  assert.match(formatPoolList("临时池", temp), /^临时池 · 共 2 条\n1\. R-20261130-新任务/);
+  assert.equal(formatPoolList("版本池", []), "版本池 · 暂无任务。");
+});
+
+test("TC-POOL-06 换池：只改 pool 字段，任务不存在时报错", () => {
+  const root = makePool();
+  const created = createPlannedTask(root, {
+    desc: "换池任务",
+    pool: "临时池",
+    now: new Date("2026-11-30T01:00:00.000Z"),
+  });
+  if (!created.ok) return assert.fail(created.error);
+  const moved = moveTaskToPool(root, created.id, "版本池");
+  assert.equal(moved.ok, true);
+  const manifest = JSON.parse(readFileSync(join(created.dir, "manifest.json"), "utf8"));
+  assert.equal(manifest.pool, "版本池");
+  const missing = moveTaskToPool(root, "R-不存在", "版本池");
+  assert.equal(missing.ok, false);
+});
+
+test("TC-POOL-07 推进版本：目录迁到分析中并写 version/plan_at", () => {
+  const root = makePool();
+  const created = createPlannedTask(root, {
+    desc: "推进任务",
+    pool: "版本池",
+    now: new Date("2026-11-30T01:00:00.000Z"),
+  });
+  if (!created.ok) return assert.fail(created.error);
+  const result = promoteToVersion(root, [created.id], "1.2.0", new Date("2026-11-30T02:00:00.000Z"));
+  assert.deepEqual(result.promoted, [created.id]);
+  assert.deepEqual(result.failed, []);
+  assert.equal(existsSync(join(root, "规划中", created.id)), false, "规划中不应残留");
+  const moved = join(root, "分析中", created.id);
+  const manifest = JSON.parse(readFileSync(join(moved, "manifest.json"), "utf8"));
+  assert.equal(manifest.stage, "分析中");
+  assert.equal(manifest.version, "1.2.0");
+  assert.equal(manifest.plan_at, "2026-11-30T02:00:00.000Z");
+});
+
+test("TC-POOL-08 推进版本：不存在的任务与重名分别报错，不影响其它条", () => {
+  const root = makePool();
+  const ok = createPlannedTask(root, { desc: "能推进", pool: "版本池", now: new Date("2026-11-30T01:00:00.000Z") });
+  if (!ok.ok) return assert.fail(ok.error);
+  // 目标阶段同名目录已存在 → 该条失败（先建任务再占位，避免被分配成 -2）
+  const clash = createPlannedTask(root, { desc: "撞名任务", pool: "版本池", now: new Date("2026-11-30T01:00:00.000Z") });
+  if (!clash.ok) return assert.fail(clash.error);
+  mkdirSync(join(root, "分析中", clash.id), { recursive: true });
+  const result = promoteToVersion(root, [ok.id, clash.id, "R-不存在"], "1.3.0", new Date());
+  assert.deepEqual(result.promoted, [ok.id]);
+  assert.equal(result.failed.length, 2);
+  assert.match(result.failed.map((f) => f.error).join("|"), /已存在同名需求/);
+  assert.match(result.failed.map((f) => f.error).join("|"), /规划中找不到该任务/);
+});
+
+test("TC-POOL-09 版本清单：聚合版本号并统计状态分布", () => {
+  const root = makePool();
+  const a = createPlannedTask(root, { desc: "甲", pool: "版本池", now: new Date("2026-11-30T01:00:00.000Z") });
+  const b = createPlannedTask(root, { desc: "乙", pool: "版本池", now: new Date("2026-11-30T01:00:00.000Z") });
+  if (!a.ok || !b.ok) return assert.fail("建任务失败");
+  promoteToVersion(root, [a.id, b.id], "1.2.0", new Date());
+  // 手工把乙挪进测试中，验证状态分布
+  const src = join(root, "分析中", b.id);
+  const dest = join(root, "测试中", b.id);
+  mkdirSync(dest, { recursive: true });
+  writeFileSync(join(dest, "manifest.json"), readFileSync(join(src, "manifest.json")));
+  rmSync(src, { recursive: true, force: true });
+  const list = listVersions(root);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].version, "1.2.0");
+  assert.equal(list[0].count, 2);
+  assert.deepEqual(list[0].stages, { 分析中: 1, 测试中: 1 });
+  assert.match(formatVersionList(list), /1\.2\.0 · 2 条（分析中1\/测试中1）/);
+  assert.equal(formatVersionList([]), "暂无已推进版本的需求。");
+});
+
+test("TC-POOL-10 入口：无需求池时给明确提示；建任务走 runPoolCommand", () => {
+  const base = mkdtempSync(join(tmpdir(), "pi-pool-none-"));
+  roots.push(base);
+  const reply = runPoolCommand(base, { kind: "list", pool: "临时池" });
+  assert.match(reply, /没有 知识库\/需求池/);
+
+  const cwd = mkdtempSync(join(tmpdir(), "pi-pool-ok-"));
+  roots.push(cwd);
+  for (const stage of ["规划中", "分析中"]) mkdirSync(join(cwd, "知识库", "需求池", stage), { recursive: true });
+  const created = runPoolCommand(cwd, { kind: "new", pool: "临时池", desc: "线上问题排查" }, "黄智样");
+  assert.match(created, /已加入临时池：R-\d{8}-线上问题排查/);
+  assert.match(runPoolCommand(cwd, { kind: "list", pool: "临时池" }), /共 1 条/);
+});
+
+test("TC-POOL-11 短名压缩：去标点、截断 20 字、空描述兜底", () => {
+  assert.equal(shortenName("  麦位静音后，对方仍能听见！ "), "麦位静音后对方仍能听见");
+  assert.equal(shortenName("一二三四五六七八九十一二三四五六七八九十KEEP"), "一二三四五六七八九十一二三四五六七八九十");
+  assert.equal(shortenName("！！！"), "未命名任务");
+});

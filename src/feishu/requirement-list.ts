@@ -126,7 +126,7 @@ export function normalizePriority(raw: unknown): string {
  */
 export function resolvePoolRoot(
   cwd: string,
-): { ok: true; root: string } | { ok: false; message: string } {
+): { ok: boolean; root?: string; message?: string } {
   const root = join(cwd, ...REQUIREMENT_POOL_SEGMENTS);
   try {
     if (statSync(root).isDirectory()) return { ok: true, root };
