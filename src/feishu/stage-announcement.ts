@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { debugLog } from "./debug.ts";
 import { GROUP_STAGES, type GroupStage } from "./group-stage.ts";
 import { setNeedAnnouncedStage } from "./requirement-pool.ts";
+import { STAGE_OWNER } from "./requirement-pool.ts";
 import type { FeishuTransport } from "./transport.ts";
 
 /** 各阶段的播报口径：一句话说清「现在到哪了、下一步谁做」 */
@@ -20,18 +21,36 @@ const STAGE_ACTIONS: Record<GroupStage, string> = {
   待发布: "测试已通过、需求已归档，等待发版上线。",
 };
 
-/** 播报文案：需求名 + 当前状态 + 下一步动作（不 @所有人，避免每轮都打扰） */
+/** 播报文案：需求名 + 当前状态 + 下一步动作 + @ 阶段责任人 */
 export function buildStageAnnouncementText(input: {
   name: string;
   stage: GroupStage;
   version?: string;
+  /** 要 @ 的人：open_id 数组；传 `["all"]` 就是 @所有人（待发布） */
+  mentions?: string[];
+  /** 责任人未指派时的提示语（会附在最后一行） */
+  missingNote?: string;
 }): string {
   const versionLine = input.version ? `（版本 ${input.version}）` : "";
-  return [
-    `【状态更新】${input.name}${versionLine} → ${input.stage}`,
+  const atPrefix = formatMentions(input.mentions ?? []);
+  const lines = [
+    `${atPrefix}【状态更新】${input.name}${versionLine} → ${input.stage}`,
     STAGE_ACTIONS[input.stage],
-  ].join("\n");
+  ];
+  if (input.missingNote) lines.push(input.missingNote);
+  return lines.join("\n");
 }
+
+/** 把 open_id 列表拼成飞书 @ 语法；`all` 就是 @所有人 */
+export function formatMentions(openIds: string[]): string {
+  const unique = Array.from(new Set(openIds.filter(Boolean)));
+  if (unique.length === 0) return "";
+  if (unique.includes("all")) return `<at user_id="all">所有人</at> `;
+  return `${unique.map((id) => `<at user_id="${id}"></at>`).join(" ")} `;
+}
+
+/** 阶段责任人缺失时的提示（不阻断播报，但让人知道该去指派） */
+export const MISSING_OWNER_NOTE = "（未指派本阶段负责人，发 /pool-assign 指派后下一轮会 @ 他）";
 
 /** 一条待播报记录（纯数据，便于单测） */
 export type AnnouncementItem = {
@@ -41,7 +60,43 @@ export type AnnouncementItem = {
   stage: GroupStage;
   version?: string;
   announcedStage?: string;
+  /** 阶段责任人（姓名 + open_id）与提出人；用来决定 @ 谁 */
+  ownerProduct?: string;
+  ownerProductOpenId?: string;
+  ownerDev?: string;
+  ownerDevOpenId?: string;
+  ownerTester?: string;
+  ownerTesterOpenId?: string;
+  requester?: string;
+  requesterOpenId?: string;
 };
+
+/**
+ * 该阶段该 @ 谁：
+ * - 待发布 → @所有人；
+ * - 其余阶段 → 对应责任人；责任人没指派时，分析中退回 @ 提出人（提出人天然是这阶段要对齐的人）。
+ * 返回 openIds 与 missing（缺失原因，用于文案提示）。
+ */
+export function pickStageMentions(item: AnnouncementItem): { openIds: string[]; missing?: string } {
+  const role = STAGE_OWNER[item.stage];
+  if (!role) return { openIds: [] };
+  if (role === "all") return { openIds: ["all"] };
+  const openId =
+    role === "产品"
+      ? item.ownerProductOpenId ?? item.requesterOpenId
+      : role === "开发"
+        ? item.ownerDevOpenId
+        : item.ownerTesterOpenId;
+  const name =
+    role === "产品"
+      ? item.ownerProduct ?? item.requester
+      : role === "开发"
+        ? item.ownerDev
+        : item.ownerTester;
+  if (openId) return { openIds: [openId] };
+  // 有姓名但没 open_id：说明指派时没在可见范围里匹配到人，文案里带上名字更可追
+  return { openIds: [], missing: name ? `${MISSING_OWNER_NOTE}（当前记的是「${name}」）` : MISSING_OWNER_NOTE };
+}
 
 /** 纯函数：哪些需要播报（有群 + 阶段目录 ≠ 已播报阶段） */
 export function planAnnouncements(items: AnnouncementItem[]): AnnouncementItem[] {
@@ -78,6 +133,17 @@ export function collectAnnouncementItems(poolRoot: string): AnnouncementItem[] {
           version: typeof data.version === "string" && data.version ? data.version : undefined,
           announcedStage:
             typeof data.announced_stage === "string" ? data.announced_stage : undefined,
+          ownerProduct: typeof data.owner_product === "string" ? data.owner_product : undefined,
+          ownerProductOpenId:
+            typeof data.owner_product_open_id === "string" ? data.owner_product_open_id : undefined,
+          ownerDev: typeof data.owner_dev === "string" ? data.owner_dev : undefined,
+          ownerDevOpenId:
+            typeof data.owner_dev_open_id === "string" ? data.owner_dev_open_id : undefined,
+          ownerTester: typeof data.owner_tester === "string" ? data.owner_tester : undefined,
+          ownerTesterOpenId:
+            typeof data.owner_tester_open_id === "string" ? data.owner_tester_open_id : undefined,
+          requester: typeof data.requester_name === "string" ? data.requester_name : undefined,
+          requesterOpenId: typeof data.requester === "string" ? data.requester : undefined,
         });
       } catch {
         continue;
@@ -103,7 +169,11 @@ export async function syncStageAnnouncements(
   let failed = 0;
   for (const item of pending) {
     try {
-      await transport.sendText(item.chatId, buildStageAnnouncementText(item));
+      const mentions = pickStageMentions(item);
+      await transport.sendText(
+        item.chatId,
+        buildStageAnnouncementText({ ...item, mentions: mentions.openIds, missingNote: mentions.missing }),
+      );
       setNeedAnnouncedStage(item.dir, item.stage);
       announced += 1;
     } catch (err) {

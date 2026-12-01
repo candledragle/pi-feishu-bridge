@@ -182,3 +182,76 @@ export async function resolveVisibleMembers(transport: FeishuTransport): Promise
   }
   return Array.from(ids).slice(0, MAX_GROUP_MEMBERS);
 }
+
+/** 通讯录名录：open_id → 姓名（指派负责人时按姓名匹配用） */
+export type MemberEntry = { openId: string; name: string };
+
+/** 名录缓存：5 分钟内复用，避免一次指派打一串通讯录接口 */
+const DIRECTORY_TTL_MS = 5 * 60_000;
+let directoryCache: { at: number; items: MemberEntry[] } = { at: 0, items: [] };
+
+/** 仅供测试：清掉名录缓存 */
+export function resetMemberDirectoryCache(): void {
+  directoryCache = { at: 0, items: [] };
+}
+
+/**
+ * 取「应用可见范围内的人」及其姓名。
+ * 走 `/contact/v3/scopes` 拿 open_id，再 `users/batch` 批量换姓名（每次最多 50 个）。
+ * 任何一步失败都降级为空名录并留痕：指派不到人只是 @ 不到，不该让命令整体失败。
+ */
+export async function resolveMemberDirectory(
+  transport: FeishuTransport,
+  options: { force?: boolean; now?: number } = {},
+): Promise<MemberEntry[]> {
+  const now = options.now ?? Date.now();
+  if (!options.force && directoryCache.items.length > 0 && now - directoryCache.at < DIRECTORY_TTL_MS) {
+    return directoryCache.items;
+  }
+  const openIds = await resolveVisibleMembers(transport);
+  const items: MemberEntry[] = [];
+  for (let i = 0; i < openIds.length; i += 50) {
+    const chunk = openIds.slice(i, i + 50);
+    try {
+      const res = await transport.requestApi<{
+        code?: number;
+        msg?: string;
+        data?: { items?: Array<{ open_id?: string; name?: string }> };
+      }>({
+        url: "/open-apis/contact/v3/users/batch",
+        method: "GET",
+        params: { user_ids: chunk.join(","), user_id_type: "open_id" },
+      });
+      for (const item of res?.data?.items ?? []) {
+        if (item?.open_id) items.push({ openId: item.open_id, name: item.name?.trim() || "" });
+      }
+    } catch (err) {
+      debugLog("feishu.group.directory_failed", {
+        size: chunk.length,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  debugLog("feishu.group.directory_resolved", { total: items.length });
+  if (items.length > 0) directoryCache = { at: now, items };
+  return items;
+}
+
+/**
+ * 按姓名找一个人：先精确匹配，再退回「包含」匹配；都不唯一时返回 undefined 并给出候选。
+ * 返回结构用可选字段（本仓 strict=false，判别式联合不窄化）。
+ */
+export function findMemberByName(
+  items: MemberEntry[],
+  rawName: string,
+): { entry?: MemberEntry; candidates: string[] } {
+  const name = rawName.trim();
+  if (!name) return { candidates: [] };
+  const exact = items.filter((item) => item.name === name);
+  if (exact.length === 1) return { entry: exact[0], candidates: [] };
+  if (exact.length > 1) return { candidates: exact.map((item) => `${item.name}(${item.openId})`) };
+  const fuzzy = items.filter((item) => item.name && item.name.includes(name));
+  if (fuzzy.length === 1) return { entry: fuzzy[0], candidates: [] };
+  if (fuzzy.length > 1) return { candidates: fuzzy.map((item) => item.name) };
+  return { candidates: items.map((item) => item.name).filter(Boolean).slice(0, 20) };
+}

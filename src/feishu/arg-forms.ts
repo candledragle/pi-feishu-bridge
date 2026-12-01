@@ -21,7 +21,8 @@ export type ArgFormKind =
   | "pool-undo"
   | "version-new"
   | "version-close"
-  | "pool-edit";
+  | "pool-edit"
+  | "pool-assign";
 
 export const ARG_FORM_KINDS: ArgFormKind[] = [
   "pool-move",
@@ -34,6 +35,7 @@ export const ARG_FORM_KINDS: ArgFormKind[] = [
   "version-new",
   "version-close",
   "pool-edit",
+  "pool-assign",
 ];
 
 export function isArgFormKind(value: string): value is ArgFormKind {
@@ -68,7 +70,11 @@ const FORM_META: Record<ArgFormKind, { title: string; hint: string }> = {
   "version-close": { title: "关闭版本", hint: "选一个进行中的版本；关掉后不能再往里推进。" },
   "pool-edit": {
     title: "补充需求说明",
-    hint: "选一条规划中的任务，填要补充的内容；会追加到 01-需求.md 末尾的「补充说明」小节。",
+    hint: "选一条任务，填要补充的内容；会追加到 01-需求.md 末尾的「补充说明」小节。",
+  },
+  "pool-assign": {
+    title: "指派阶段负责人",
+    hint: "选任务 → 选角色（产品 / 开发 / 测试）→ 填姓名。指派后状态流转时就会 @ 到这个人。",
   },
 };
 
@@ -107,6 +113,13 @@ export function buildArgFormCard(kind: ArgFormKind, data: ArgFormData): Record<s
   let select: Record<string, unknown> | undefined;
 
   switch (kind) {
+    case "pool-assign": {
+      // 指派可能发生在任何阶段，所以规划中 + 已推进都要列出来
+      const options = taskOptions(data.planning, data.promoted);
+      if (options.length === 0) return undefined;
+      select = { tag: "select_static", name: "v1", placeholder: { tag: "plain_text", content: "选任务" }, options, required: true };
+      break;
+    }
     case "pool-edit":
     case "pool-move":
     case "task-move": {
@@ -190,6 +203,20 @@ export function buildArgFormCard(kind: ArgFormKind, data: ArgFormData): Record<s
   if (kind === "pool-edit") {
     elements.push(inputElement("text", "补充内容", "比如：上线范围、验收标准、关联模块…", true));
   }
+  if (kind === "pool-assign") {
+    elements.push({
+      tag: "select_static",
+      name: "v2",
+      placeholder: { tag: "plain_text", content: "选角色" },
+      options: [
+        plainOption("产品负责人（分析阶段 @ 他）", "产品"),
+        plainOption("开发负责人（开发阶段 @ 他）", "开发"),
+        plainOption("测试负责人（测试阶段 @ 他）", "测试"),
+      ],
+      required: true,
+    });
+    elements.push(inputElement("text", "姓名", "填完整姓名（需在应用可见范围内）", true));
+  }
 
   const truncated =
     data.planning.length > MAX_FORM_TASKS || data.promoted.length > MAX_FORM_TASKS || data.collections.length > MAX_FORM_ITEMS
@@ -260,5 +287,7 @@ export function buildArgFormCommand(kind: ArgFormKind, formValue: Record<string,
       return v1 ? `/version-close ${v1}` : undefined;
     case "pool-edit":
       return v1 && text ? `/pool-edit ${v1} ${text}` : undefined;
+    case "pool-assign":
+      return v1 && v2 && text ? `/pool-assign ${v1} ${v2} ${text}` : undefined;
   }
 }

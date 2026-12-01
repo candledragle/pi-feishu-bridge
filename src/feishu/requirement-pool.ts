@@ -42,6 +42,28 @@ export {
 } from "./pool-types.ts";
 export type { PoolName } from "./pool-types.ts";
 
+/**
+ * 阶段责任人角色。用途只有一个：状态流转时知道该 @ 谁（而不是泛泛地「请负责人」）。
+ * 分析中 → 产品、开发中 → 开发、测试中 → 测试、待发布 → @所有人。
+ */
+export const OWNER_ROLES = ["产品", "开发", "测试"] as const;
+export type OwnerRole = (typeof OWNER_ROLES)[number];
+
+/** 角色 → manifest 字段（姓名 / open_id 分开存，姓名给人看、open_id 用来 @） */
+export const OWNER_FIELDS: Record<OwnerRole, { name: string; openId: string }> = {
+  产品: { name: "owner_product", openId: "owner_product_open_id" },
+  开发: { name: "owner_dev", openId: "owner_dev_open_id" },
+  测试: { name: "owner_tester", openId: "owner_tester_open_id" },
+};
+
+/** 阶段 → 该 @ 谁；`all` 表示 @所有人（待发布） */
+export const STAGE_OWNER: Record<string, OwnerRole | "all"> = {
+  分析中: "产品",
+  开发中: "开发",
+  测试中: "测试",
+  待发布: "all",
+};
+
 /** `/pool-by` 的姓名等参数最多这么长，超了直接判非法，避免把整段话当人名 */
 const MAX_ARG_LENGTH = 200;
 
@@ -82,7 +104,9 @@ export type PoolCommand =
   /** `/pool-add [池] [任务集]`：把会话里存下的需求草稿落库成规划中任务 */
   | { kind: "add"; pool: PoolName; collection: string }
   /** `/pool-add` 不带参数：先看草稿再选池选集（卡片） */
-  | { kind: "draft-card" };
+  | { kind: "draft-card" }
+  /** `/pool-assign <序号|需求ID> <产品|开发|测试> <姓名>`：指派阶段责任人 */
+  | { kind: "assign"; ref: string; role: OwnerRole; name: string; openId?: string };
 
 /** 池子任务记录：只带输出与推进需要的字段 */
 export type PoolTask = {
@@ -116,6 +140,7 @@ const POOL_COMMAND_NAMES = [
   "collection-delete",
   "pool-edit",
   "pool-add",
+  "pool-assign",
 ] as const;
 
 export function isPoolCommandName(name: string): boolean {
@@ -170,6 +195,15 @@ export function parsePoolCommand(text: string): PoolCommand | undefined {
       const pool = (tokens[0] ?? "") as PoolName;
       if (!POOL_VALUES.includes(pool)) return undefined;
       return { kind: "add", pool, collection: tokens.slice(1).join(" ") };
+    }
+    case "pool-assign": {
+      // 不带参数 → 参数卡片（arg-forms 里的 pool-assign）；带参数必须「谁 + 角色 + 姓名」三段齐全
+      const tokens = rest.split(" ").filter(Boolean);
+      if (tokens.length === 0) return { kind: "form", form: "pool-assign" };
+      if (tokens.length < 3) return undefined;
+      const role = tokens[1] as OwnerRole;
+      if (!OWNER_ROLES.includes(role)) return undefined;
+      return { kind: "assign", ref: tokens[0], role, name: tokens.slice(2).join(" ") };
     }
     case "pool-temp":
       return rest ? undefined : { kind: "list", pool: "临时池" };
@@ -332,6 +366,7 @@ export function createPlannedTask(
     features: [],
     owner_product: "",
     owner_dev: "",
+    owner_tester: "",
     // requester 存 open_id（建群拉人要用），requester_name 存姓名（展示用）；老调用只传 requester 时两边都记
     requester: input.requester || "",
     requester_name: input.requesterName || input.requester || "",
@@ -891,10 +926,78 @@ export function undoTask(
   delete moved.version;
   delete moved.plan_at;
   delete moved.avatar_stage;
+  // 撤销后重新推进到同一阶段必须能再播报一次，所以播报标记也要清
+  delete moved.announced_stage;
   const groupChatId = typeof moved.group_chat_id === "string" ? moved.group_chat_id : "";
   writeFileAtomic(join(target, "manifest.json"), `${JSON.stringify(moved, null, 2)}\n`);
   debugLog("feishu.pool.undone", { id, from: found.stage, groupChatId });
   return { ok: true, id, fromStage: found.stage, groupChatId };
+}
+
+/** 读某一任务上已指派的阶段责任人（姓名 + open_id） */
+export function readOwners(taskDir: string): {
+  product?: string;
+  dev?: string;
+  tester?: string;
+  productOpenId?: string;
+  devOpenId?: string;
+  testerOpenId?: string;
+} {
+  const data = readManifest(taskDir);
+  if (!data) return {};
+  const pick = (key: string): string | undefined =>
+    typeof data[key] === "string" && data[key] ? (data[key] as string) : undefined;
+  return {
+    product: pick("owner_product"),
+    dev: pick("owner_dev"),
+    tester: pick("owner_tester"),
+    productOpenId: pick("owner_product_open_id"),
+    devOpenId: pick("owner_dev_open_id"),
+    testerOpenId: pick("owner_tester_open_id"),
+  };
+}
+
+/**
+ * 指派阶段责任人。写完重新读一遍校验，避免「返回成功但没落盘」的静默失败。
+ * openId 由上层用可见范围名单解析后传入（本模块不碰网络）。
+ */
+export function assignOwner(
+  poolRoot: string,
+  ref: string,
+  role: OwnerRole,
+  name: string,
+  openId: string | undefined,
+  now: Date = new Date(),
+): { ok: boolean; id?: string; stage?: string; error?: string } {
+  const trimmedName = name.trim();
+  if (!trimmedName) return { ok: false, error: "姓名不能为空" };
+  // 序号口径跟着「当前这条命令面向的清单」走：数字先按规划中清单翻，找不到再按已推进清单翻
+  let id = ref.trim();
+  if (/^#?\d+$/.test(id)) {
+    const planning = resolveTaskRefs(poolRoot, [id]);
+    if (planning.ids.length > 0) {
+      id = planning.ids[0];
+    } else {
+      const promoted = resolvePromotedRef(poolRoot, id);
+      if (promoted.error) return { ok: false, error: promoted.error };
+      id = promoted.id as string;
+    }
+  }
+  const found = findTaskAnywhere(poolRoot, id);
+  if (!found) return { ok: false, error: `任何阶段都找不到任务 ${id}` };
+  const data = readManifest(found.dir);
+  if (!data) return { ok: false, error: `任务 ${id} 的 manifest 不是合法 JSON，拒绝改写` };
+  data[OWNER_FIELDS[role].name] = trimmedName;
+  if (openId) data[OWNER_FIELDS[role].openId] = openId;
+  else delete data[OWNER_FIELDS[role].openId];
+  data.updated_at = now.toISOString();
+  writeFileAtomic(join(found.dir, "manifest.json"), `${JSON.stringify(data, null, 2)}\n`);
+  const check = readManifest(found.dir);
+  if (!check || check[OWNER_FIELDS[role].name] !== trimmedName) {
+    return { ok: false, id, error: `写回后校验失败：${id} 的${role}负责人没有存进去` };
+  }
+  debugLog("feishu.pool.owner_assigned", { id, role, name: trimmedName, hasOpenId: Boolean(openId) });
+  return { ok: true, id, stage: found.stage };
 }
 
 export function runPoolCommand(
@@ -1030,6 +1133,12 @@ export function runPoolCommand(
         ? `\n群 ${undone.groupChatId} 还留着（机器人没有解散群权限），需要的话手工解散或在群里说明作废。`
         : "";
       return `已把 ${undone.id} 从${undone.fromStage}退回规划中，版本信息已清空。${groupNote}`;
+    }
+    case "assign": {
+      const assigned = assignOwner(pool.root, command.ref, command.role, command.name, command.openId, new Date());
+      if (!assigned.ok) return assigned.error ?? "指派失败";
+      const mention = command.openId ? "，状态播报会 @ 他" : "（没在可见范围里匹配到人，播报时只写名字、@ 不到）";
+      return `已指派 ${assigned.id} 的${command.role}负责人：${command.name}${mention}。`;
     }
     case "form":
       // 正常路径不会走到这里（handler 已发卡片），纯文本环境给一行用法兜底

@@ -24,6 +24,7 @@ import {
   setNeedGroupChat,
   setNeedGroupError,
   promotedTaskList,
+  readOwners,
 } from "./requirement-pool.ts";
 import { buildPoolPanelCard, buildPoolPushCard, buildDraftIntakeCard } from "./pool-cards.ts";
 import { isDraftStale, readPoolDraft } from "./pool-draft.ts";
@@ -37,6 +38,8 @@ import {
   buildAnnouncementText,
   buildGroupName,
   createRequirementGroup,
+  findMemberByName,
+  resolveMemberDirectory,
   resolveVisibleMembers,
   sendGroupAnnouncement,
 } from "./group-provision.ts";
@@ -393,6 +396,28 @@ export class FeishuMessageHandler {
         return true;
       }
 
+      // /pool-assign：姓名要先用可见范围名录换成 open_id，否则播报里 @ 不到人
+      if (command.command.kind === "assign") {
+        const directory = await resolveMemberDirectory(transport);
+        const matched = findMemberByName(directory, command.command.name);
+        if (!matched.entry) {
+          const hint =
+            matched.candidates.length > 0
+              ? `可见范围里没找到「${command.command.name}」。可以指派：${matched.candidates.join("、")}`
+              : `可见范围里没人可指派（应用可见范围为空或通讯录权限不足），先在开发者后台把人加进可用范围。`;
+          await transport.replyText(msg.messageId, hint);
+          return true;
+        }
+        const text = runPoolCommand(
+          cwd,
+          { ...command.command, name: matched.entry.name, openId: matched.entry.openId },
+          requesterName,
+          msg.senderOpenId,
+        );
+        await transport.replyText(msg.messageId, text);
+        return true;
+      }
+
       // /pool-add（不带参数）：把会话里存的草稿发成卡片，让用户选池选集再落库
       if (command.command.kind === "draft-card") {
         const draft = readPoolDraft(cwd);
@@ -697,10 +722,13 @@ export async function provisionGroupsFor(
     const brief = findNeedBrief(root, id);
     if (!brief) continue;
     const groupName = buildGroupName(new Date(), brief.name);
-    // 群成员 = 能用 KK 的全部员工 + 推送人 + 需求提出人（只建不加人的群等于白建，用户根本看不到）
+    // 群成员 = 能用 KK 的全部员工 + 推送人 + 阶段责任人 + 需求提出人
+    // （只建不加人的群等于白建，用户根本看不到）
+    const owners = readOwners(brief.dir);
+    const ownerOpenIds = [owners.productOpenId, owners.devOpenId, owners.testerOpenId].filter(Boolean) as string[];
     const visible = includeEveryone ? await resolveVisibleMembers(transport) : [];
     const members = Array.from(
-      new Set([...visible, ...memberOpenIds, brief.requester ?? ""].filter(Boolean)),
+      new Set([...visible, ...memberOpenIds, ...ownerOpenIds, brief.requester ?? ""].filter(Boolean)),
     );
     const created = await createRequirementGroup(transport, { name: groupName, memberOpenIds: members });
     if (!created.ok) {
