@@ -72,7 +72,6 @@ export const FEISHU_SLASH_COMMANDS: SlashCommandSpec[] = [
   { command: "pool-new", zh: "新建任务：/pool-new <描述> [临时池|版本池]", en: "New task: /pool-new <desc> [pool]" },
   { command: "pool-edit", zh: "补充需求说明：/pool-edit <序号> <补充内容>（追加到 01-需求.md）", en: "Append requirement notes: /pool-edit <ref> <text>" },
   { command: "pool-add", zh: "把对话里聊出来的需求草稿入池（选池选集后落库）", en: "Add the staged requirement draft into the pool" },
-  { command: "pool-assign", zh: "指派阶段负责人（产品/开发/测试），状态流转时 @ 到他", en: "Assign the stage owner who gets mentioned on transitions" },
   { command: "stage-owners", zh: "绑定某阶段固定 @ 人：/stage-owners 开发中 @张三（绑一次，之后自动 @）", en: "Bind people to a stage so transitions mention them automatically" },
   { command: "pool-temp", zh: "临时池任务清单", en: "Temp-pool task list" },
   { command: "pool-version", zh: "版本池任务清单", en: "Version-pool task list" },

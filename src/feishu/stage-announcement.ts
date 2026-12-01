@@ -52,7 +52,7 @@ export function formatMentions(openIds: string[]): string {
 
 /** 阶段责任人缺失时的提示（不阻断播报，但让人知道该去绑定或指派） */
 export const MISSING_OWNER_NOTE =
-  "（这个阶段还没绑定 @ 人，发 /stage-owners 开发中 @某人 一次绑定，之后自动 @；也可用 /pool-assign 只对这个任务指派）";
+  "（这个阶段还没绑定 @ 人：发 /stage-owners 开发中 @某人 绑定一次，之后所有任务自动 @ 他）";
 
 /** 一条待播报记录（纯数据，便于单测） */
 export type AnnouncementItem = {
@@ -75,7 +75,7 @@ export type AnnouncementItem = {
 
 /**
  * 该阶段该 @ 谁（2026-12-01 用户要求「不需要选，按状态自动 @ 特定的人」）：
- *   1. 任务级指派（`/pool-assign`）—— 个别任务要特殊对待时才用，最具体，优先；
+ *   1. 任务 manifest 里已有的负责人字段（历史数据，读到就优先，最具体）；
  *   2. 阶段固定配置（`/stage-owners`，`stage-owners.json`）—— 默认就走这条，绑一次全自动；
  *   3. 分析中退回需求提出人（提出人天然要对齐这个阶段）；
  *   4. 待发布且没绑定时 @所有人；

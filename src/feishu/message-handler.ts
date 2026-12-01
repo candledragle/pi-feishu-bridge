@@ -483,28 +483,6 @@ export class FeishuMessageHandler {
         return true;
       }
 
-      // /pool-assign：姓名要先用可见范围名录换成 open_id，否则播报里 @ 不到人
-      if (command.command.kind === "assign") {
-        const directory = await resolveMemberDirectory(transport);
-        const matched = findMemberByName(directory, command.command.name);
-        if (!matched.entry) {
-          const hint =
-            matched.candidates.length > 0
-              ? `可见范围里没找到「${command.command.name}」。可以指派：${matched.candidates.join("、")}`
-              : `可见范围里没人可指派（应用可见范围为空或通讯录权限不足），先在开发者后台把人加进可用范围。`;
-          await transport.replyText(msg.messageId, hint);
-          return true;
-        }
-        const text = runPoolCommand(
-          cwd,
-          { ...command.command, name: matched.entry.name, openId: matched.entry.openId },
-          requesterName,
-          msg.senderOpenId,
-        );
-        await transport.replyText(msg.messageId, text);
-        return true;
-      }
-
       // /pool-add（不带参数）：把会话里存的草稿发成卡片，让用户选池选集再落库
       if (command.command.kind === "draft-card") {
         const draft = readPoolDraft(cwd);
