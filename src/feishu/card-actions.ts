@@ -34,6 +34,7 @@ import { provisionGroupsFor } from "./message-handler.ts";
 import { isVersionClosed } from "./versions.ts";
 import { buildArgFormCommand, isArgFormKind } from "./arg-forms.ts";
 import { parsePoolCommand, runPoolCommand } from "./requirement-pool.ts";
+import { undoTaskWithNotice } from "./undo-notice.ts";
 import { parseStopTaskActionValue } from "./reply-card.ts";
 import { resolveUserName } from "./user-name.ts";
 import type { ConversationRuntime } from "./runtime.ts";
@@ -74,7 +75,11 @@ export function createCardActionHandler(
         return;
       }
       const requesterName = await resolveUserName(action.operatorOpenId ?? "", loadConfig());
-      const reply = runPoolCommand(process.cwd(), parsed, requesterName, action.operatorOpenId);
+      // 撤销要顺带处理群（头像回退 + 群内说明），走专用异步路径
+      const reply =
+        parsed.kind === "undo"
+          ? await undoTaskWithNotice(transport, process.cwd(), parsed.ref)
+          : runPoolCommand(process.cwd(), parsed, requesterName, action.operatorOpenId);
       // 表单里也能触发「推进」这类需要建群的命令时，这里只回文本，群由 /pool-push 卡片那条路径创建
       await transport.sendText(action.chatId, reply);
       debugLog("feishu.pool.arg_form", { form: argFormValue.form, command: commandText });

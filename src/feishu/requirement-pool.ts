@@ -888,7 +888,14 @@ export function undoTask(
   poolRoot: string,
   ref: string,
   now: Date = new Date(),
-): { ok: boolean; id?: string; fromStage?: string; groupChatId?: string; error?: string } {
+): {
+  ok: boolean;
+  id?: string;
+  name?: string;
+  fromStage?: string;
+  groupChatId?: string;
+  error?: string;
+} {
   const resolvedRef = resolvePromotedRef(poolRoot, ref);
   if (resolvedRef.error) return { ok: false, error: resolvedRef.error };
   const id = resolvedRef.id as string;
@@ -904,6 +911,8 @@ export function undoTask(
     return { ok: false, id, error: `规划中已存在同名任务 ${id}，请先手工处理后重试` };
   }
   try {
+    // 老工作区可能还没有 规划中 目录（撤销是第一条进去的），先补出来再搬
+    mkdirSync(join(poolRoot, PLANNING_STAGE_DIR), { recursive: true });
     renameSync(found.dir, target);
   } catch (err) {
     return { ok: false, id, error: `搬目录失败：${err instanceof Error ? err.message : String(err)}` };
@@ -917,9 +926,20 @@ export function undoTask(
   // 撤销后重新推进到同一阶段必须能再播报一次，所以播报标记也要清
   delete moved.announced_stage;
   const groupChatId = typeof moved.group_chat_id === "string" ? moved.group_chat_id : "";
-  writeFileAtomic(join(target, "manifest.json"), `${JSON.stringify(moved, null, 2)}\n`);
-  debugLog("feishu.pool.undone", { id, from: found.stage, groupChatId });
-  return { ok: true, id, fromStage: found.stage, groupChatId };
+  const name = typeof moved.name === "string" && moved.name ? moved.name : id;
+  try {
+    writeFileAtomic(join(target, "manifest.json"), `${JSON.stringify(moved, null, 2)}\n`);
+  } catch (err) {
+    // 目录已经搬走了，manifest 却没写成功 → 把目录搬回去，别留「目录在规划中、stage 还是开发中」的不一致
+    try {
+      renameSync(target, found.dir);
+    } catch {
+      debugLog("feishu.pool.undo_rollback_failed", { id, target });
+    }
+    return { ok: false, id, error: `写 manifest 失败，已回滚：${err instanceof Error ? err.message : String(err)}` };
+  }
+  debugLog("feishu.pool.undone", { id, name, from: found.stage, groupChatId });
+  return { ok: true, id, name, fromStage: found.stage, groupChatId };
 }
 
 /** 读某一任务上已指派的阶段责任人（姓名 + open_id） */
@@ -1103,7 +1123,7 @@ export function poolRootOf(cwd: string): string | undefined {
 export function findNeedBrief(
   poolRoot: string,
   needId: string,
-): { id: string; name: string; desc: string; dir: string; requester?: string } | undefined {
+): { id: string; name: string; desc: string; dir: string; requester?: string; groupChatId?: string } | undefined {
   for (const stage of [PLANNING_STAGE_DIR, ...REQUIREMENT_STATUS_DIRS]) {
     const dir = join(poolRoot, stage, needId);
     const data = readManifest(dir);
@@ -1120,6 +1140,8 @@ export function findNeedBrief(
       desc,
       dir,
       requester: typeof data.requester === "string" && data.requester ? data.requester : undefined,
+      groupChatId:
+        typeof data.group_chat_id === "string" && data.group_chat_id ? data.group_chat_id : undefined,
     };
   }
   return undefined;

@@ -86,6 +86,58 @@ export async function createRequirementGroup(
 }
 
 /** 群内发一条纯文本（@所有人 用 `<at user_id="all">`） */
+/**
+ * 给已有群改名（复用旧群时用）。
+ * 飞书接口：`PUT /open-apis/im/v1/chats/:chat_id`，`name` 传新群名。
+ * 2026-12-01 实测：同路径 `PATCH` 返回 404，只有 PUT 生效。
+ */
+export async function renameGroup(
+  transport: FeishuTransport,
+  chatId: string,
+  name: string,
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    await transport.requestApi({
+      url: `/open-apis/im/v1/chats/${chatId}`,
+      method: "PUT",
+      data: { name },
+    });
+    return { ok: true };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    debugLog("feishu.group.rename_failed", { chatId, error });
+    return { ok: false, error: `群改名失败：${error}` };
+  }
+}
+
+/**
+ * 往已有群里补人（复用旧群时用）。
+ * 飞书接口：`POST /open-apis/im/v1/chats/:chat_id/members`。
+ * 已在群里的人重复添加不报错，所以直接整批传。
+ */
+export async function addGroupMembers(
+  transport: FeishuTransport,
+  chatId: string,
+  openIds: string[],
+): Promise<{ ok: boolean; error?: string }> {
+  const ids = Array.from(new Set(openIds.filter(Boolean)));
+  if (ids.length === 0) return { ok: true };
+  try {
+    await transport.requestApi({
+      url: `/open-apis/im/v1/chats/${chatId}/members`,
+      method: "POST",
+      params: { member_id_type: "open_id" },
+      data: { member_id_list: ids },
+    });
+    return { ok: true };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    // 232024=用户不在应用可见范围；230002=机器人不在群；缺 im:chat.members:write_only 也会落到这里
+    debugLog("feishu.group.add_members_failed", { chatId, count: ids.length, error });
+    return { ok: false, error: `群补人失败：${error}` };
+  }
+}
+
 export async function sendGroupAnnouncement(
   transport: FeishuTransport,
   chatId: string,

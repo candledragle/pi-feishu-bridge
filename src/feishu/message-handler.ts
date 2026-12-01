@@ -40,6 +40,7 @@ import {
 } from "./stage-owners.ts";
 import { basename, dirname } from "node:path";
 import { applyGroupStageAvatar, avatarCachePath } from "./group-stage.ts";
+import { undoTaskWithNotice } from "./undo-notice.ts";
 import { syncFeedbackToPool } from "./feedback-intake.ts";
 import {
   buildAnnouncementText,
@@ -49,6 +50,8 @@ import {
   resolveMemberDirectory,
   resolveVisibleMembers,
   sendGroupAnnouncement,
+  addGroupMembers,
+  renameGroup,
 } from "./group-provision.ts";
 import { ReplyCard, resolveCardTarget } from "./reply-card.ts";
 import type { FeishuBridgeStore } from "./bridge-store.ts";
@@ -532,6 +535,12 @@ export class FeishuMessageHandler {
         return true;
       }
 
+      // /pool-undo：撤销要顺带照顾群（头像回退 + 群里说一声），所以单独走一条异步路径
+      if (command.command.kind === "undo") {
+        await transport.replyText(msg.messageId, await undoTaskWithNotice(transport, cwd, command.command.ref));
+        return true;
+      }
+
       const text = runPoolCommand(cwd, command.command, requesterName, msg.senderOpenId);
       await transport.replyText(msg.messageId, text);
 
@@ -795,6 +804,31 @@ export async function provisionGroupsFor(
     const members = Array.from(
       new Set([...visible, ...memberOpenIds, ...ownerOpenIds, brief.requester ?? ""].filter(Boolean)),
     );
+
+    // 已经有群（撤销后重新推进会走到这里）→ 复用原群，别再建一个：
+    // 否则旧群成孤儿、消息分流，同一需求两个群谁也说不清哪个是准的。
+    if (brief.groupChatId) {
+      const chatId = brief.groupChatId;
+      const renamed = await renameGroup(transport, chatId, groupName);
+      const added = await addGroupMembers(transport, chatId, members);
+      if (await applyGroupStageAvatar(transport, chatId, "分析中", avatarCachePath(process.cwd()))) {
+        setNeedAvatarStage(brief.dir, "分析中");
+      }
+      const resent = await sendGroupAnnouncement(
+        transport,
+        chatId,
+        buildAnnouncementText({ id: brief.id, name: brief.name, desc: brief.desc.slice(0, 1200) }),
+      );
+      if (resent.ok) setNeedAnnouncedStage(brief.dir, "分析中");
+      const notes = [`已复用原群「${groupName}」并 @所有人（需求 ${id}，版本 ${version}）`];
+      if (!renamed.ok) notes.push(renamed.error ?? "群改名失败");
+      if (!added.ok) notes.push(added.error ?? "群补人失败");
+      if (!resent.ok) notes.push(`群内消息发送失败：${resent.error}`);
+      lines.push(notes.join("；"));
+      debugLog("feishu.pool.group_reused", { id, chatId, renamed: renamed.ok, noticeOk: resent.ok });
+      continue;
+    }
+
     const created = await createRequirementGroup(transport, { name: groupName, memberOpenIds: members });
     if (!created.ok) {
       // 把失败原因写进 manifest，事后不用翻日志也能查（键 group_error）
