@@ -51,7 +51,7 @@ test("TC-POOL-29 /pool 与 /pool-undo 解析", () => {
   assert.equal(parsePoolCommand("pool"), undefined);
 });
 
-test("TC-POOL-30 面板卡片：有新建表单 + 四个按钮", () => {
+test("TC-POOL-30 面板卡片：有新建表单 + 五个按钮", () => {
   const card = buildPoolPanelCard({ tempCount: 3, versionCount: 5, collectionCount: 2, looseCount: 4 });
   assert.equal((card.header as any).title.content, "任务池面板");
   const json = JSON.stringify(card);
@@ -67,7 +67,7 @@ test("TC-POOL-30 面板卡片：有新建表单 + 四个按钮", () => {
   assert.equal(form.elements[0].max_length, 200);
   const action = elements.find((el) => el.tag === "action");
   const ops = action.actions.map((btn: any) => btn.value.op);
-  assert.deepEqual(ops, ["list", "list", "push-card", "help"]);
+  assert.deepEqual(ops, ["list", "list", "list", "push-card", "help"], "第三个 list 是「看全部任务」（不带 pool）");
 });
 
 test("TC-POOL-31 面板回调解析：新建 / 看池 / 帮助 / 未知", () => {

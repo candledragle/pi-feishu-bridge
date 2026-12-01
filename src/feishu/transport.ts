@@ -12,6 +12,7 @@ import { FeishuCardActionWebhook } from "./card-action-webhook.ts";
 import { sendLocalImage } from "./image-send.ts";
 import { readFileSync } from "node:fs";
 import { syncGroupStageAvatars } from "./group-stage.ts";
+import { syncStageAnnouncements } from "./stage-announcement.ts";
 import { autoSyncSlashCommands } from "./slash-commands.ts";
 
 const TEXT_CHUNK_MAX_BYTES = 120 * 1024;
@@ -189,6 +190,12 @@ export class FeishuTransport {
     const tick = () => {
       void syncGroupStageAvatars(this, process.cwd()).catch((error: unknown) => {
         debugLog("feishu.group.avatar_sync_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+      // 状态播报与头像同一班车：都在「Pi 侧推进阶段」之后，桥接只能靠轮询发现
+      void syncStageAnnouncements(this, process.cwd()).catch((error: unknown) => {
+        debugLog("feishu.group.announce_sync_failed", {
           error: error instanceof Error ? error.message : String(error),
         });
       });

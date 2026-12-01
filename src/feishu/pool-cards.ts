@@ -9,7 +9,7 @@ import type { PoolTask } from "./requirement-pool.ts";
 import { PLANNING_STAGE_DIR } from "./requirement-pool.ts";
 
 /** 卡片里最多能列多少个选项（再多用户也点不过来，且卡片有体量上限） */
-export const MAX_CARD_TASKS = 20;
+export const MAX_CARD_TASKS = 40;
 
 /** 版本号格式：允许 1.2.0 / v1.2 / 2026.11 这类，最长 20 字 */
 const VERSION_PATTERN = /^[A-Za-z0-9._-]{1,20}$/;
@@ -101,7 +101,8 @@ export type PoolPanelStats = {
 
 /** 面板上的按钮动作 */
 export type PoolPanelAction =
-  | { op: "list"; pool: "临时池" | "版本池" }
+  /** pool 缺省 = 两个池一起看（跨池筛选） */
+  | { op: "list"; pool?: "临时池" | "版本池" }
   | { op: "push-card" }
   | { op: "help" }
   | { op: "new"; pool: "临时池" | "版本池"; desc: string };
@@ -169,6 +170,12 @@ export function buildPoolPanelCard(stats: PoolPanelStats): Record<string, unknow
           },
           {
             tag: "button",
+            text: { tag: "plain_text", content: "看全部任务" },
+            type: "default",
+            value: { op: "list" },
+          },
+          {
+            tag: "button",
             text: { tag: "plain_text", content: "推进到版本" },
             type: "primary",
             value: { op: "push-card" },
@@ -205,7 +212,10 @@ export function parsePoolPanelActionValue(
     if (!desc) return undefined;
     return { op: "new", pool: poolOf(form.pool), desc: desc.slice(0, 200) };
   }
-  if (op === "list") return { op: "list", pool: poolOf(raw.pool) };
+  if (op === "list") {
+    // 不带 pool = 看两个池（跨池筛选）；带了就只看那一个
+    return raw.pool === undefined ? { op: "list" } : { op: "list", pool: poolOf(raw.pool) };
+  }
   if (op === "push-card") return { op: "push-card" };
   if (op === "help") return { op: "help" };
   return undefined;
@@ -224,7 +234,9 @@ export function poolHelpText(): string {
     "· /collection-new <名字> [池]、/collection-list — 任务集",
     "· /task-move <序号|ID> <任务集> — 归集（集不存在自动建）",
     "· /collection-move <任务集> <池> — 任务集整体换池",
+    "· /version-new <版本号>、/version-close <版本号> — 建版本 / 关版本",
     "· /version-list — 版本需求数与状态分布",
+    "· /collection-rename <旧集名> <新集名>、/collection-delete <集> [--force] — 任务集改名 / 删除",
     "· /pool-sync — 从 feedback 多维表格拉新问题入版本池",
     "序号就是 /pool-temp 列表里每条前面的数字，不用抄长 ID。",
   ].join("\n");

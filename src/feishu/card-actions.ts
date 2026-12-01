@@ -26,23 +26,10 @@ import {
   parsePoolPushActionValue,
   poolHelpText,
 } from "./pool-cards.ts";
-import { formatPoolList, readPoolTasks } from "./requirement-pool.ts";
-import {
-  createPlannedTask,
-  findNeedBrief,
-  poolRootOf,
-  promoteToVersion,
-  setNeedAvatarStage,
-  setNeedGroupChat,
-} from "./requirement-pool.ts";
-import { applyGroupStageAvatar, avatarCachePath } from "./group-stage.ts";
-import {
-  buildAnnouncementText,
-  buildGroupName,
-  createRequirementGroup,
-  resolveVisibleMembers,
-  sendGroupAnnouncement,
-} from "./group-provision.ts";
+import { formatAllPoolList, formatPoolList, readPoolTasks } from "./requirement-pool.ts";
+import { createPlannedTask, poolRootOf, promoteToVersion } from "./requirement-pool.ts";
+import { provisionGroupsFor } from "./message-handler.ts";
+import { isVersionClosed } from "./versions.ts";
 import { parseStopTaskActionValue } from "./reply-card.ts";
 import { resolveUserName } from "./user-name.ts";
 import type { ConversationRuntime } from "./runtime.ts";
@@ -82,7 +69,11 @@ export function createCardActionHandler(
         return;
       }
       if (panelAction.op === "list") {
-        await transport.sendText(action.chatId, formatPoolList(panelAction.pool, readPoolTasks(root, panelAction.pool)));
+        // 不带 pool = 两个池一起看（跨池筛选）
+        const text = panelAction.pool
+          ? formatPoolList(panelAction.pool, readPoolTasks(root, panelAction.pool))
+          : formatAllPoolList(readPoolTasks(root));
+        await transport.sendText(action.chatId, text);
         return;
       }
       if (panelAction.op === "help") {
@@ -127,6 +118,10 @@ export function createCardActionHandler(
         if (chatId) await transport.sendText(chatId, "当前工作区下没有 知识库/需求池，无法推进。");
         return;
       }
+      if (isVersionClosed(root, poolPush.version)) {
+        await transport.sendText(action.chatId, `版本 ${poolPush.version} 已关闭，不能推进；用 /version-new 起一个新版本号。`);
+        return;
+      }
       const result = promoteToVersion(root, poolPush.ids, poolPush.version, new Date());
       const lines: string[] = [];
       if (result.promoted.length > 0) {
@@ -134,36 +129,13 @@ export function createCardActionHandler(
       }
       for (const dup of result.already) lines.push(`= ${dup}，无需重复推进`);
       for (const fail of result.failed) lines.push(`✗ ${fail.id}：${fail.error}`);
-      // 推进成功的逐条建群并 @所有人（失败只提示，不回滚推进结果）
-      for (const id of result.promoted) {
-        const brief = findNeedBrief(root, id);
-        if (!brief) continue;
-        const groupName = buildGroupName(new Date(), brief.name);
-        // 群成员 = 能用 KK 的全部员工 + 点卡片的人 + 需求提出人
-        const visible = await resolveVisibleMembers(transport);
-        const members = Array.from(
-          new Set([...visible, action.operatorOpenId, brief.requester ?? ""].filter(Boolean)),
-        );
-        const created = await createRequirementGroup(transport, { name: groupName, memberOpenIds: members });
-        if (!created.ok) {
-          lines.push(`✗ ${id} 建群失败：${created.error}`);
-          continue;
-        }
-        setNeedGroupChat(brief.dir, created.chatId);
-        // 新群立刻挂「分析中」头像，不用等 5 分钟那一轮同步
-        if (await applyGroupStageAvatar(transport, created.chatId, "分析中", avatarCachePath(process.cwd()))) {
-          setNeedAvatarStage(brief.dir, "分析中");
-        }
-        const sent = await sendGroupAnnouncement(
-          transport,
-          created.chatId,
-          buildAnnouncementText({ id: brief.id, name: brief.name, desc: brief.desc.slice(0, 1200) }),
-        );
-        lines.push(
-          sent.ok ? `已建群「${groupName}」并 @所有人（${id}）` : `已建群「${groupName}」，但群内消息失败：${sent.error}`,
-        );
-        debugLog("feishu.pool.group_created", { id, chatId: created.chatId, ok: sent.ok });
-      }
+      // 推进成功的逐条建群并 @所有人（复用 handler 里那套：拉人、头像、播报、失败写 manifest）
+      const groupLines = result.promoted.length
+        ? await provisionGroupsFor(transport, process.cwd(), result.promoted, poolPush.version, [
+            action.operatorOpenId ?? "",
+          ])
+        : [];
+      lines.push(...groupLines);
       if (chatId) await transport.sendText(chatId, lines.join("\n") || "没有可推进的任务。");
       debugLog("feishu.pool.card_pushed", { ids: poolPush.ids, version: poolPush.version, lines: lines.length });
       return;

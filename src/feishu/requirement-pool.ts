@@ -9,7 +9,9 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
+import { writeFileAtomic } from "./atomic.ts";
 import { debugLog } from "./debug.ts";
+import { closeVersion, ensureVersion, isVersionClosed, readVersions, type VersionRecord } from "./versions.ts";
 import {
   ensureCollection,
   findCollection,
@@ -62,7 +64,15 @@ export type PoolCommand =
   /** `/pool`：发一张按钮面板（新建 / 看池 / 推进 / 说明），不用记命令名 */
   | { kind: "panel" }
   /** `/pool-undo <任务ID|序号>`：把推错的任务退回规划中 */
-  | { kind: "undo"; ref: string };
+  | { kind: "undo"; ref: string }
+  /** `/version-new <版本号>`：登记一个进行中版本 */
+  | { kind: "version-new"; version: string }
+  /** `/version-close <版本号>`：关掉版本，之后不允许再往里推 */
+  | { kind: "version-close"; version: string }
+  /** `/collection-rename <旧集名> <新集名>`：任务集改名（其下任务跟着走） */
+  | { kind: "collection-rename"; from: string; to: string }
+  /** `/collection-delete <集名> [--force]`：删任务集；有任务时必须 --force（任务转为未归集） */
+  | { kind: "collection-delete"; collection: string; force: boolean };
 
 /** 池子任务记录：只带输出与推进需要的字段 */
 export type PoolTask = {
@@ -90,6 +100,10 @@ const POOL_COMMAND_NAMES = [
   "collection-list",
   "task-move",
   "collection-move",
+  "version-new",
+  "version-close",
+  "collection-rename",
+  "collection-delete",
 ] as const;
 
 export function isPoolCommandName(name: string): boolean {
@@ -169,6 +183,34 @@ export function parsePoolCommand(text: string): PoolCommand | undefined {
       if (!POOL_VALUES.includes(pool)) return undefined;
       return { kind: "collection-move", collection: tokens.slice(0, -1).join(" "), pool };
     }
+    case "version-new": {
+      const tokens = rest.split(" ").filter(Boolean);
+      if (tokens.length !== 1) return undefined;
+      return { kind: "version-new", version: tokens[0] };
+    }
+    case "version-close": {
+      const tokens = rest.split(" ").filter(Boolean);
+      if (tokens.length !== 1) return undefined;
+      return { kind: "version-close", version: tokens[0] };
+    }
+    case "collection-rename": {
+      // `/collection-rename <旧集名> <新集名>`：最后一段是新名字，前面都算旧集名
+      const tokens = rest.split(" ").filter(Boolean);
+      if (tokens.length < 2) return undefined;
+      return {
+        kind: "collection-rename",
+        from: tokens.slice(0, -1).join(" "),
+        to: tokens[tokens.length - 1],
+      };
+    }
+    case "collection-delete": {
+      // `/collection-delete <集名> [--force]`
+      const tokens = rest.split(" ").filter(Boolean);
+      const force = tokens.includes("--force");
+      const name = tokens.filter((t) => t !== "--force").join(" ");
+      if (!name) return undefined;
+      return { kind: "collection-delete", collection: name, force };
+    }
     default:
       return undefined;
   }
@@ -187,22 +229,6 @@ function dateStamp(now: Date): string {
   const m = String(now.getMonth() + 1).padStart(2, "0");
   const d = String(now.getDate()).padStart(2, "0");
   return `${y}${m}${d}`;
-}
-
-/** 原子写：先写 .tmp 再 rename，避免中途被杀留下半截 JSON */
-function writeFileAtomic(file: string, content: string): void {
-  const tmp = `${file}.tmp`;
-  try {
-    writeFileSync(tmp, content, "utf8");
-    renameSync(tmp, file);
-  } catch (err) {
-    try {
-      rmSync(tmp, { force: true });
-    } catch {
-      /* 清理失败不影响主流程 */
-    }
-    throw err;
-  }
 }
 
 function readManifest(dir: string): Record<string, unknown> | undefined {
@@ -246,6 +272,12 @@ export function createPlannedTask(
   const name = shortenName(input.desc);
   const id = allocateNeedId(poolRoot, name, input.now);
   const dir = join(poolRoot, PLANNING_STAGE_DIR, id);
+  // 带任务集入池时顺手登记任务集，避免「集只存在于 manifest、/collection-list 里看不到」
+  let collection = input.collection?.trim() ?? "";
+  if (collection) {
+    const ensured = ensureCollection(poolRoot, collection, input.pool, input.now);
+    if (!ensured.ok) return { ok: false, error: ensured.error };
+  }
   const nowIso = input.now.toISOString();
   const manifest: Record<string, unknown> = {
     id,
@@ -263,7 +295,7 @@ export function createPlannedTask(
     updated_at: nowIso,
     ends: ["proto"],
     pool: input.pool,
-    collection: input.collection || "",
+    collection,
     version: "",
     group_chat_id: "",
   };
@@ -382,6 +414,12 @@ export function promoteToVersion(
   // 已经推进过（卡片被重复点击、或多人同时点）：不算失败，只提示「无需重复推进」
   const already: string[] = [];
   const failed: Array<{ id: string; error: string }> = [];
+  // 推进即登记版本：版本表里没有就自动建「进行中」，已关闭则整批拒绝（避免往旧版本里塞需求）
+  const versionCheck = ensureVersion(poolRoot, version, now);
+  if (!versionCheck.ok) {
+    for (const id of ids) failed.push({ id, error: versionCheck.error ?? "版本不可用" });
+    return { promoted, already, failed };
+  }
   for (const id of ids) {
     const from = join(poolRoot, PLANNING_STAGE_DIR, id);
     if (!existsSync(join(from, "manifest.json"))) {
@@ -453,14 +491,31 @@ export function listVersions(poolRoot: string): Array<{ version: string; count: 
     .sort((a, b) => b.version.localeCompare(a.version, "zh-Hans-CN"));
 }
 
-export function formatVersionList(items: Array<{ version: string; count: number; stages: Record<string, number> }>): string {
-  if (items.length === 0) return "暂无已推进版本的需求。";
-  const lines = [`版本清单 · 共 ${items.length} 个版本`];
+export function formatVersionList(
+  items: Array<{ version: string; count: number; stages: Record<string, number> }>,
+  records: VersionRecord[] = [],
+): string {
+  if (items.length === 0 && records.length === 0) {
+    return "还没有版本。用 /version-new <版本号> 建一个，再用 /pool-push <序号> <版本号> 推进任务。";
+  }
+  const lines = [`版本清单 · 共 ${Math.max(items.length, records.length)} 个版本`];
+  const seen = new Set<string>();
+  for (const record of records) {
+    seen.add(record.name);
+    const hit = items.find((item) => item.version === record.name);
+    const detail = hit
+      ? Object.entries(hit.stages)
+          .map(([stage, n]) => `${stage}${n}`)
+          .join("/")
+      : "无任务";
+    lines.push(`• ${record.name} · ${record.state} · ${hit?.count ?? 0} 条（${detail}）`);
+  }
   for (const item of items) {
+    if (seen.has(item.version)) continue;
     const detail = Object.entries(item.stages)
       .map(([stage, n]) => `${stage}${n}`)
       .join("/");
-    lines.push(`• ${item.version} · ${item.count} 条（${detail}）`);
+    lines.push(`• ${item.version} · 未登记 · ${item.count} 条（${detail}）`);
   }
   return lines.join("\n");
 }
@@ -521,6 +576,94 @@ export function moveCollectionToPool(
   return { ok: true, moved };
 }
 
+
+/** 任务集改名：集清单换名 + 其下任务的 collection 一起换名（同池内唯一） */
+export function renameCollection(
+  poolRoot: string,
+  from: string,
+  to: string,
+  now: Date,
+): { ok: boolean; moved: number; error?: string } {
+  const oldName = from.trim();
+  const newName = to.trim();
+  if (!oldName || !newName) return { ok: false, moved: 0, error: "任务集名字不能为空" };
+  if (newName.length > 30) return { ok: false, moved: 0, error: "任务集名字最长 30 个字符" };
+  if (oldName === newName) return { ok: true, moved: 0 };
+  const record = findCollection(poolRoot, oldName);
+  if (!record) return { ok: false, moved: 0, error: `找不到任务集「${oldName}」` };
+  if (findCollection(poolRoot, newName)) {
+    return { ok: false, moved: 0, error: `任务集「${newName}」已存在，换个名字` };
+  }
+  const all = readCollections(poolRoot).map((c) => (c.name === oldName ? { ...c, name: newName } : c));
+  writeCollectionsSafe(poolRoot, all);
+  let moved = 0;
+  for (const task of readPoolTasks(poolRoot)) {
+    if (task.collection !== oldName) continue;
+    const data = readManifest(task.dir);
+    if (!data) continue;
+    data.collection = newName;
+    data.updated_at = now.toISOString();
+    writeFileAtomic(join(task.dir, "manifest.json"), `${JSON.stringify(data, null, 2)}\n`);
+    moved += 1;
+  }
+  debugLog("feishu.pool.collection_renamed", { from: oldName, to: newName, moved });
+  return { ok: true, moved };
+}
+
+/**
+ * 删任务集：有任务时必须 --force（任务退回「未归集」，不删任务本身）。
+ * 池子任务的删除请求一律不做 —— 任务丢了比多一条更难查。
+ */
+export function deleteCollection(
+  poolRoot: string,
+  collection: string,
+  force: boolean,
+  now: Date,
+): { ok: boolean; released: number; error?: string } {
+  const name = collection.trim();
+  const record = findCollection(poolRoot, name);
+  if (!record) return { ok: false, released: 0, error: `找不到任务集「${name}」` };
+  const tasks = readPoolTasks(poolRoot).filter((task) => task.collection === name);
+  if (tasks.length > 0 && !force) {
+    return {
+      ok: false,
+      released: 0,
+      error: `任务集「${name}」下还有 ${tasks.length} 个任务，先用 /task-move <序号|需求ID> <别的集> 挪走，或加 --force 把它们退回未归集`,
+    };
+  }
+  for (const task of tasks) {
+    const data = readManifest(task.dir);
+    if (!data) continue;
+    data.collection = "";
+    data.updated_at = now.toISOString();
+    writeFileAtomic(join(task.dir, "manifest.json"), `${JSON.stringify(data, null, 2)}\n`);
+  }
+  writeCollectionsSafe(
+    poolRoot,
+    readCollections(poolRoot).filter((c) => c.name !== name),
+  );
+  debugLog("feishu.pool.collection_deleted", { name, released: tasks.length, force });
+  return { ok: true, released: tasks.length };
+}
+
+/** 两个池一起看（面板「看全部任务」按钮用）：按池分组，序号仍以规划中全量清单为准 */
+export function formatAllPoolList(tasks: PoolTask[]): string {
+  if (tasks.length === 0) {
+    return "规划中还没有任务。用 /pool-new <描述> 建一条。";
+  }
+  const lines = [`规划中任务 · 共 ${tasks.length} 条`];
+  for (const pool of POOL_VALUES) {
+    const items = tasks.filter((t) => t.pool === pool);
+    if (items.length === 0) continue;
+    lines.push(`【${pool}】`);
+    for (const task of items) {
+      const index = tasks.indexOf(task) + 1;
+      const collection = task.collection ? ` · ${task.collection}` : " · 未归集";
+      lines.push(`${index}. ${task.id} · ${task.name}${collection}`);
+    }
+  }
+  return lines.join("\n");
+}
 
 /** 规划中任务的全量清单（与 /pool-temp 展示顺序一致），序号即 list 里的 1、2、3 */
 export function planningTaskList(poolRoot: string): PoolTask[] {
@@ -693,6 +836,11 @@ export function runPoolCommand(
       return `已把 ${targetId} 移到${command.pool}。`;
     }
     case "push": {
+      if (isVersionClosed(pool.root, command.version)) {
+        return `版本 ${command.version} 已关闭，不能推进；用 /version-new 起一个新版本号。`;
+      }
+      const closed = ensureVersion(pool.root, command.version, new Date());
+      if (!closed.ok) return closed.error ?? "版本登记失败";
       const resolved = resolveTaskRefs(pool.root, command.ids);
       const result = promoteToVersion(pool.root, resolved.ids, command.version, new Date());
       for (const error of resolved.errors) result.failed.push({ id: "序号", error });
@@ -705,7 +853,33 @@ export function runPoolCommand(
       return lines.join("\n") || "没有可推进的任务。";
     }
     case "versions":
-      return formatVersionList(listVersions(pool.root));
+      return formatVersionList(listVersions(pool.root), readVersions(pool.root));
+    case "version-new": {
+      const created = ensureVersion(pool.root, command.version, new Date());
+      if (!created.ok) return created.error ?? "版本登记失败";
+      return created.created
+        ? `已新建版本 ${command.version}（进行中）。用 /pool-push <序号|需求ID> ${command.version} 推进任务。`
+        : `版本 ${command.version} 已在登记表里（进行中），直接推进即可。`;
+    }
+    case "version-close": {
+      const closed = closeVersion(pool.root, command.version, new Date());
+      if (!closed.ok) return closed.error ?? "关闭版本失败";
+      return closed.already
+        ? `版本 ${command.version} 已经是关闭状态。`
+        : `已关闭版本 ${command.version}，之后不能再往里推进。`;
+    }
+    case "collection-rename": {
+      const renamed = renameCollection(pool.root, command.from, command.to, new Date());
+      if (!renamed.ok) return renamed.error ?? "任务集改名失败";
+      return `已把任务集「${command.from}」改名为「${command.to}」，其下 ${renamed.moved} 个任务一并换名。`;
+    }
+    case "collection-delete": {
+      const deleted = deleteCollection(pool.root, command.collection, command.force, new Date());
+      if (!deleted.ok) return deleted.error ?? "删除任务集失败";
+      return deleted.released > 0
+        ? `已删除任务集「${command.collection}」，其下 ${deleted.released} 个任务退回未归集（任务本身没删）。`
+        : `已删除空任务集「${command.collection}」。`;
+    }
     case "collection-new": {
       const ensured = ensureCollection(pool.root, command.name, command.pool, new Date());
       if (!ensured.ok) return ensured.error;
@@ -739,7 +913,7 @@ export function runPoolCommand(
     }
     case "panel":
       // 面板是卡片，由 handler 直接发；这里给纯文本兜底（测试与降级用）
-      return "任务池面板需要卡片，请在私聊发送 /pool。";
+      return "任务池面板需要卡片，发送 /pool 即可（群内请 @ 机器人）。";
     case "card":
     case "sync":
       // 卡片与拉表都是异步的，由 handler 直接处理；这里不该被调用，返回空串让上层兜底
@@ -818,6 +992,22 @@ export function setNeedGroupChat(needDir: string, chatId: string): boolean {
  * 用它做幂等：同步任务每轮扫一遍，只有 `avatar_stage` 与目录阶段不一致时才改飞书群头像，
  * 避免每 5 分钟给所有群打一遍 PATCH。
  */
+/** 记下「已经播报过的阶段」，供状态播报定时器幂等（与头像分开记，互不影响） */
+export function setNeedAnnouncedStage(needDir: string, stage: string): void {
+  const file = join(needDir, "manifest.json");
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    parsed.announced_stage = stage;
+    parsed.updated_at = new Date().toISOString();
+    writeFileAtomic(file, `${JSON.stringify(parsed, null, 2)}\n`);
+  } catch (err) {
+    debugLog("feishu.group.announced_stage_write_failed", {
+      needDir,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
 export function setNeedAvatarStage(needDir: string, stage: string): void {
   const file = join(needDir, "manifest.json");
   try {

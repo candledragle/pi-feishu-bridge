@@ -19,6 +19,7 @@ import {
   poolRootOf,
   readPoolTasks,
   runPoolCommand,
+  setNeedAnnouncedStage,
   setNeedAvatarStage,
   setNeedGroupChat,
   setNeedGroupError,
@@ -348,11 +349,10 @@ export class FeishuMessageHandler {
     }
 
     if (command.name === "requirement-pool") {
-      // 池子命令会写需求池、建群，同样只在私聊执行，群聊里不响应
-      if (msg.chatType !== "p2p") {
-        await transport.replyText(msg.messageId, "该命令仅在私聊可用。");
-        return true;
-      }
+      // 2026-12-01 起群内也响应（用户在群里讨论任务时要能直接看池/推进）。
+      // 安全边界：群内推进只拉「操作人 + 需求提出人」，不要拉全员把群炸了；
+      // 要拉全部可见员工必须在私聊里执行。
+      const inGroup = msg.chatType !== "p2p";
       const { cwd } = this.conversations.getStatus(key);
       const requesterName = await resolveUserName(msg.senderOpenId, loadConfig());
 
@@ -413,9 +413,13 @@ export class FeishuMessageHandler {
           command.command.ids,
           command.command.version,
           [msg.senderOpenId],
+          { includeEveryone: !inGroup },
         );
         if (groupLines.length > 0) {
-          await transport.replyText(msg.messageId, groupLines.join("\n"));
+          const note = inGroup
+            ? "（群内发起：只拉了你和需求提出人；要拉全部可见员工请在私聊执行 /pool-push）"
+            : "";
+          await transport.replyText(msg.messageId, [...groupLines, note].filter(Boolean).join("\n"));
         }
       }
       return true;
@@ -643,7 +647,9 @@ export async function provisionGroupsFor(
   ids: string[],
   version: string,
   memberOpenIds: string[] = [],
+  options: { includeEveryone?: boolean } = {},
 ): Promise<string[]> {
+  const includeEveryone = options.includeEveryone !== false;
   const root = poolRootOf(cwd);
   if (!root) return [];
   const lines: string[] = [];
@@ -652,7 +658,7 @@ export async function provisionGroupsFor(
     if (!brief) continue;
     const groupName = buildGroupName(new Date(), brief.name);
     // 群成员 = 能用 KK 的全部员工 + 推送人 + 需求提出人（只建不加人的群等于白建，用户根本看不到）
-    const visible = await resolveVisibleMembers(transport);
+    const visible = includeEveryone ? await resolveVisibleMembers(transport) : [];
     const members = Array.from(
       new Set([...visible, ...memberOpenIds, brief.requester ?? ""].filter(Boolean)),
     );
@@ -673,6 +679,7 @@ export async function provisionGroupsFor(
       created.chatId,
       buildAnnouncementText({ id: brief.id, name: brief.name, desc: brief.desc.slice(0, 1200) }),
     );
+    if (sent.ok) setNeedAnnouncedStage(brief.dir, "分析中");
     lines.push(
       sent.ok
         ? `已建群「${groupName}」并 @所有人（需求 ${id}，版本 ${version}）`

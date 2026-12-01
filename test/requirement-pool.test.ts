@@ -21,6 +21,7 @@ import {
   shortenName,
 } from "../src/feishu/requirement-pool.ts";
 import { parseBotCommand } from "../src/feishu/messages.ts";
+import { readVersions } from "../src/feishu/versions.ts";
 
 const roots: string[] = [];
 
@@ -177,8 +178,15 @@ test("TC-POOL-09 版本清单：聚合版本号并统计状态分布", () => {
   assert.equal(list[0].version, "1.2.0");
   assert.equal(list[0].count, 2);
   assert.deepEqual(list[0].stages, { 分析中: 1, 测试中: 1 });
-  assert.match(formatVersionList(list), /1\.2\.0 · 2 条（分析中1\/测试中1）/);
-  assert.equal(formatVersionList([]), "暂无已推进版本的需求。");
+  assert.match(
+    formatVersionList(list, readVersions(root)),
+    /1\.2\.0 · 进行中 · 2 条（分析中1\/测试中1）/,
+    "推进即自动登记版本，清单里带状态",
+  );
+  assert.equal(
+    formatVersionList([]),
+    "还没有版本。用 /version-new <版本号> 建一个，再用 /pool-push <序号> <版本号> 推进任务。",
+  );
 });
 
 test("TC-POOL-10 入口：无需求池时给明确提示；建任务走 runPoolCommand", () => {
