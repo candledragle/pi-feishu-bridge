@@ -10,6 +10,8 @@ import { withRetry } from "./retry.ts";
 import { extractTextFromMsgType } from "./interactive-card.ts";
 import { FeishuCardActionWebhook } from "./card-action-webhook.ts";
 import { sendLocalImage } from "./image-send.ts";
+import { readFileSync } from "node:fs";
+import { syncGroupStageAvatars } from "./group-stage.ts";
 import { autoSyncSlashCommands } from "./slash-commands.ts";
 
 const TEXT_CHUNK_MAX_BYTES = 120 * 1024;
@@ -28,6 +30,8 @@ export class FeishuTransport {
   private running = false;
   private botOpenId: string | undefined;
   private readonly chatModeCache = new Map<string, "p2p" | "group" | "topic">();
+  /** 群头像状态同步定时器（每 5 分钟扫一遍需求池） */
+  private groupAvatarTimer: ReturnType<typeof setInterval> | undefined;
   /** 本 bot 发出的消息 id，用于 alsoOnReply 判定 parent/root */
   private readonly botOutboundMessageIds = new Set<string>();
   private readonly botOutboundMessageOrder: string[] = [];
@@ -75,6 +79,33 @@ export class FeishuTransport {
     return this.sdkClient.request(args) as Promise<T>;
   }
 
+  /**
+   * 上传一张本地图片当素材，返回 image_key。
+   * `imageType` 为 `avatar` 时用于群头像（`PATCH /open-apis/im/v1/chats`），为 `message` 时用于发图。
+   * 必须整块读成 Buffer 再交 SDK：用流会在网络抖动时抛 `write EPIPE`（2026-11-02 实测）。
+   */
+  async uploadImageResource(
+    filePath: string,
+    imageType: "message" | "avatar" = "message",
+  ): Promise<string | undefined> {
+    if (!this.sdkClient) return undefined;
+    try {
+      const buffer = readFileSync(filePath);
+      const res = await this.sdkClient.im.image.create({
+        data: { image_type: imageType, image: buffer },
+      });
+      const imageKey = res?.data?.image_key ?? res?.image_key;
+      return imageKey ? String(imageKey) : undefined;
+    } catch (error) {
+      debugLog("feishu.image.resource_failed", {
+        filePath,
+        imageType,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return undefined;
+    }
+  }
+
   async start() {
     if (this.running) return;
     const lark = await import("@larksuiteoapi/node-sdk");
@@ -93,6 +124,10 @@ export class FeishuTransport {
     // 注册飞书「斜杠指令」：输入框敲 / 可看到命令提示面板。
     // 后台执行、失败静默降级（缺 application:app_slash_command:write 权限时只记日志）。
     autoSyncSlashCommands(this.sdkClient, this.config);
+
+    // 群头像同步：启动 60 秒后跑第一轮，之后每 5 分钟一轮。
+    // 放在这里而不是 Pi 侧，是因为换头像要飞书 API；Pi 侧推进阶段只改磁盘，下一轮自然跟上。
+    this.startGroupAvatarSync();
 
     const dispatcher = new lark.EventDispatcher({ loggerLevel: lark.LoggerLevel.error }).register({
       "im.message.receive_v1": async (data: unknown) => this.handleRawMessage(data),
@@ -139,9 +174,29 @@ export class FeishuTransport {
 
   async stop() {
     this.running = false;
+    if (this.groupAvatarTimer) {
+      clearInterval(this.groupAvatarTimer);
+      this.groupAvatarTimer = undefined;
+    }
     try { await this.wsClient?.stop?.(); } catch {}
     try { await this.cardActionWebhook?.stop(); } catch {}
     this.cardActionWebhook = undefined;
+  }
+
+  /** 群头像定时同步：`知识库/需求池` 下每个有 group_chat_id 的群，跟它所在阶段对齐头像 */
+  private startGroupAvatarSync() {
+    if (this.groupAvatarTimer) return;
+    const tick = () => {
+      void syncGroupStageAvatars(this, process.cwd()).catch((error: unknown) => {
+        debugLog("feishu.group.avatar_sync_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    };
+    const firstTick = setTimeout(tick, 60_000);
+    firstTick.unref?.();
+    this.groupAvatarTimer = setInterval(tick, 5 * 60_000);
+    this.groupAvatarTimer.unref?.();
   }
 
   isRunning() {

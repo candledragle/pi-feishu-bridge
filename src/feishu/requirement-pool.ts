@@ -638,3 +638,23 @@ export function setNeedGroupChat(needDir: string, chatId: string): boolean {
     return false;
   }
 }
+
+/**
+ * 记录「这个群当前挂的是哪个状态的头像」。
+ * 用它做幂等：同步任务每轮扫一遍，只有 `avatar_stage` 与目录阶段不一致时才改飞书群头像，
+ * 避免每 5 分钟给所有群打一遍 PATCH。
+ */
+export function setNeedAvatarStage(needDir: string, stage: string): void {
+  const file = join(needDir, "manifest.json");
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    parsed.avatar_stage = stage;
+    parsed.updated_at = new Date().toISOString();
+    writeFileAtomic(file, `${JSON.stringify(parsed, null, 2)}\n`);
+  } catch (err) {
+    debugLog("feishu.group.avatar_stage_write_failed", {
+      needDir,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}

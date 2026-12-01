@@ -20,7 +20,14 @@ import { loadConfig } from "./config.ts";
 import { setRuntimeConfig } from "./runtime-config.ts";
 import { isScheduleActionValue } from "./schedule-cards.ts";
 import { parsePoolPushActionValue } from "./pool-cards.ts";
-import { findNeedBrief, poolRootOf, promoteToVersion, setNeedGroupChat } from "./requirement-pool.ts";
+import {
+  findNeedBrief,
+  poolRootOf,
+  promoteToVersion,
+  setNeedAvatarStage,
+  setNeedGroupChat,
+} from "./requirement-pool.ts";
+import { applyGroupStageAvatar, avatarCachePath } from "./group-stage.ts";
 import {
   buildAnnouncementText,
   buildGroupName,
@@ -90,6 +97,10 @@ export function createCardActionHandler(
           continue;
         }
         setNeedGroupChat(brief.dir, created.chatId);
+        // 新群立刻挂「分析中」头像，不用等 5 分钟那一轮同步
+        if (await applyGroupStageAvatar(transport, created.chatId, "分析中", avatarCachePath(process.cwd()))) {
+          setNeedAvatarStage(brief.dir, "分析中");
+        }
         const sent = await sendGroupAnnouncement(
           transport,
           created.chatId,
