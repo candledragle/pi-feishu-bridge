@@ -30,6 +30,8 @@ import { formatAllPoolList, formatPoolList, readPoolTasks } from "./requirement-
 import { createPlannedTask, poolRootOf, promoteToVersion } from "./requirement-pool.ts";
 import { provisionGroupsFor } from "./message-handler.ts";
 import { isVersionClosed } from "./versions.ts";
+import { buildArgFormCommand, isArgFormKind } from "./arg-forms.ts";
+import { parsePoolCommand, runPoolCommand } from "./requirement-pool.ts";
 import { parseStopTaskActionValue } from "./reply-card.ts";
 import { resolveUserName } from "./user-name.ts";
 import type { ConversationRuntime } from "./runtime.ts";
@@ -57,6 +59,24 @@ export function createCardActionHandler(
         });
         return;
       }
+    }
+
+    // 参数表单卡片（命令缺参数时发的那张）：把选项组装成等价命令文本，走同一条执行路径
+    const argFormValue = action.value as { op?: string; form?: string } | undefined;
+    if (argFormValue?.op === "arg-form" && typeof argFormValue.form === "string" && isArgFormKind(argFormValue.form)) {
+      if (!transport) return;
+      const commandText = buildArgFormCommand(argFormValue.form, action.formValue as Record<string, unknown> | undefined);
+      const parsed = commandText ? parsePoolCommand(commandText) : undefined;
+      if (!commandText || !parsed) {
+        await transport.sendText(action.chatId, "参数不完整，没有执行。请重新发命令再选一次。");
+        return;
+      }
+      const requesterName = await resolveUserName(action.operatorOpenId ?? "", loadConfig());
+      const reply = runPoolCommand(process.cwd(), parsed, requesterName, action.operatorOpenId);
+      // 表单里也能触发「推进」这类需要建群的命令时，这里只回文本，群由 /pool-push 卡片那条路径创建
+      await transport.sendText(action.chatId, reply);
+      debugLog("feishu.pool.arg_form", { form: argFormValue.form, command: commandText });
+      return;
     }
 
     // 任务池面板（/pool）：新建任务 / 看池 / 打开推进卡片 / 命令说明

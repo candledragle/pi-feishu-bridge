@@ -45,9 +45,17 @@ test("TC-POOL-29 /pool 与 /pool-undo 解析", () => {
   assert.deepEqual(parsePoolCommand("/pool-undo 3"), { kind: "undo", ref: "3" });
   assert.deepEqual(parsePoolCommand("/pool-undo #2"), { kind: "undo", ref: "#2" });
   assert.deepEqual(parsePoolCommand("/pool-undo R-20261201-登录页"), { kind: "undo", ref: "R-20261201-登录页" });
-  // 带多余参数 / 不带参数都不认
+  // 带多余参数不认；不带参数则发参数卡片（不再是「提示用法」）
   assert.equal(parsePoolCommand("/pool 额外"), undefined);
-  assert.equal(parsePoolCommand("/pool-undo"), undefined);
+  assert.deepEqual(parsePoolCommand("/pool-undo"), { kind: "form", form: "pool-undo" });
+  assert.deepEqual(parsePoolCommand("/pool-move"), { kind: "form", form: "pool-move" });
+  assert.deepEqual(parsePoolCommand("/task-move"), { kind: "form", form: "task-move" });
+  assert.deepEqual(parsePoolCommand("/collection-move"), { kind: "form", form: "collection-move" });
+  assert.deepEqual(parsePoolCommand("/collection-rename"), { kind: "form", form: "collection-rename" });
+  assert.deepEqual(parsePoolCommand("/collection-new"), { kind: "form", form: "collection-new" });
+  // 只给一半参数仍然算非法（发卡片只发生在「完全没参数」时）
+  assert.equal(parsePoolCommand("/pool-move 3"), undefined);
+  assert.equal(parsePoolCommand("/task-move 3"), undefined);
   assert.equal(parsePoolCommand("pool"), undefined);
 });
 

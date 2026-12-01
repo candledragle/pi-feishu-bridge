@@ -10,6 +10,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { writeFileAtomic } from "./atomic.ts";
+import type { ArgFormKind } from "./arg-forms.ts";
 import { debugLog } from "./debug.ts";
 import { closeVersion, ensureVersion, isVersionClosed, readVersions, type VersionRecord } from "./versions.ts";
 import {
@@ -53,6 +54,8 @@ export type PoolCommand =
   | { kind: "card" }
   /** `/pool-sync`：从 feedback 多维表格拉新记录入版本池（异步，由 handler 执行） */
   | { kind: "sync" }
+  /** 命令缺参数：上层发参数表单卡片，而不是只提示用法 */
+  | { kind: "form"; form: ArgFormKind }
   /** `/collection-new <名字> [池]`：建任务集（默认临时池） */
   | { kind: "collection-new"; name: string; pool: PoolName }
   /** `/collection-list`：列任务集与各自任务数 */
@@ -129,6 +132,7 @@ export function parsePoolCommand(text: string): PoolCommand | undefined {
       return rest ? undefined : { kind: "panel" };
     case "pool-undo": {
       const tokens = rest.split(" ").filter(Boolean);
+      if (tokens.length === 0) return { kind: "form", form: "pool-undo" };
       if (tokens.length !== 1) return undefined;
       return { kind: "undo", ref: tokens[0] };
     }
@@ -159,6 +163,7 @@ export function parsePoolCommand(text: string): PoolCommand | undefined {
     }
     case "pool-move": {
       const tokens = rest.split(" ").filter(Boolean);
+      if (tokens.length === 0) return { kind: "form", form: "pool-move" };
       if (tokens.length !== 2) return undefined;
       const pool = tokens[1] as PoolName;
       if (!POOL_VALUES.includes(pool)) return undefined;
@@ -171,7 +176,8 @@ export function parsePoolCommand(text: string): PoolCommand | undefined {
     case "collection-new": {
       // `/collection-new <名字> [临时池|版本池]`，池缺省为临时池
       const tokens = rest.split(" ").filter(Boolean);
-      if (tokens.length === 0 || tokens.length > 2) return undefined;
+      if (tokens.length === 0) return { kind: "form", form: "collection-new" };
+      if (tokens.length > 2) return undefined;
       const pool = (tokens[1] ?? "临时池") as PoolName;
       if (!POOL_VALUES.includes(pool)) return undefined;
       return { kind: "collection-new", name: tokens[0], pool };
@@ -181,12 +187,14 @@ export function parsePoolCommand(text: string): PoolCommand | undefined {
     case "task-move": {
       // `/task-move <任务ID> <任务集名字>`（集名字允许带空格，取后两段之前的部分作 ID）
       const tokens = rest.split(" ").filter(Boolean);
+      if (tokens.length === 0) return { kind: "form", form: "task-move" };
       if (tokens.length < 2) return undefined;
       return { kind: "task-move", id: tokens[0], collection: tokens.slice(1).join(" ") };
     }
     case "collection-move": {
       // `/collection-move <任务集名字> <池>`，最后一段是池，前面都算集名字
       const tokens = rest.split(" ").filter(Boolean);
+      if (tokens.length === 0) return { kind: "form", form: "collection-move" };
       if (tokens.length < 2) return undefined;
       const pool = tokens[tokens.length - 1] as PoolName;
       if (!POOL_VALUES.includes(pool)) return undefined;
@@ -194,17 +202,20 @@ export function parsePoolCommand(text: string): PoolCommand | undefined {
     }
     case "version-new": {
       const tokens = rest.split(" ").filter(Boolean);
+      if (tokens.length === 0) return { kind: "form", form: "version-new" };
       if (tokens.length !== 1) return undefined;
       return { kind: "version-new", version: tokens[0] };
     }
     case "version-close": {
       const tokens = rest.split(" ").filter(Boolean);
+      if (tokens.length === 0) return { kind: "form", form: "version-close" };
       if (tokens.length !== 1) return undefined;
       return { kind: "version-close", version: tokens[0] };
     }
     case "collection-rename": {
       // `/collection-rename <旧集名> <新集名>`：最后一段是新名字，前面都算旧集名
       const tokens = rest.split(" ").filter(Boolean);
+      if (tokens.length === 0) return { kind: "form", form: "collection-rename" };
       if (tokens.length < 2) return undefined;
       return {
         kind: "collection-rename",
@@ -215,6 +226,7 @@ export function parsePoolCommand(text: string): PoolCommand | undefined {
     case "collection-delete": {
       // `/collection-delete <集名> [--force]`
       const tokens = rest.split(" ").filter(Boolean);
+      if (tokens.length === 0) return { kind: "form", form: "collection-delete" };
       const force = tokens.includes("--force");
       const name = tokens.filter((t) => t !== "--force").join(" ");
       if (!name) return undefined;
@@ -920,6 +932,9 @@ export function runPoolCommand(
         : "";
       return `已把 ${undone.id} 从${undone.fromStage}退回规划中，版本信息已清空。${groupNote}`;
     }
+    case "form":
+      // 正常路径不会走到这里（handler 已发卡片），纯文本环境给一行用法兜底
+      return `这条命令需要参数：${command.form}。发 /pool 用面板操作，或补齐参数后重发。`;
     case "panel":
       // 面板是卡片，由 handler 直接发；这里给纯文本兜底（测试与降级用）
       return "任务池面板需要卡片，发送 /pool 即可（群内请 @ 机器人）。";

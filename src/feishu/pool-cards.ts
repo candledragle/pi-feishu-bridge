@@ -227,6 +227,7 @@ export function poolHelpText(): string {
     "【任务池：池 → 任务集 → 任务】",
     "· /pool — 打开按钮面板（新建 / 看池 / 推进 / 说明）",
     "· /pool-new <描述> [临时池|版本池] — 建一条规划中任务（默认临时池）",
+    "· 任何命令不带参数直接发（如 /pool-move）→ 会回一张参数卡片，选完点「执行」",
     "· /pool-temp、/pool-version — 看两个池的清单（每条带序号）",
     "· /pool-push — 勾选卡片推进到版本；也可 /pool-push 1,3 1.4.0",
     "· /pool-move <序号|ID> <临时池|版本池> — 换池",

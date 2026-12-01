@@ -23,9 +23,13 @@ import {
   setNeedAvatarStage,
   setNeedGroupChat,
   setNeedGroupError,
+  promotedTaskList,
 } from "./requirement-pool.ts";
 import { buildPoolPanelCard, buildPoolPushCard } from "./pool-cards.ts";
 import { readCollections } from "./collections.ts";
+import { readVersions } from "./versions.ts";
+import { buildArgFormCard } from "./arg-forms.ts";
+import { basename, dirname } from "node:path";
 import { applyGroupStageAvatar, avatarCachePath } from "./group-stage.ts";
 import { syncFeedbackToPool } from "./feedback-intake.ts";
 import {
@@ -364,6 +368,27 @@ export class FeishuMessageHandler {
           return true;
         }
         await transport.replyText(msg.messageId, await syncFeedbackToPool(transport, cwd, root));
+        return true;
+      }
+
+      // 缺参数的池子命令：发参数表单卡片（下拉数据现读盘，卡片只负责收集参数）
+      if (command.command.kind === "form") {
+        const root = poolRootOf(cwd);
+        if (!root) {
+          await transport.replyText(msg.messageId, "当前工作区下没有 知识库/需求池，无法打开参数面板。");
+          return true;
+        }
+        const card = buildArgFormCard(command.command.form, {
+          planning: readPoolTasks(root),
+          promoted: promotedTaskList(root).map((task) => ({ id: task.id, name: task.name, stage: basename(dirname(task.dir)) })),
+          collections: readCollections(root).map((item) => ({ name: item.name, pool: item.pool })),
+          versions: readVersions(root).map((item) => ({ name: item.name, state: item.state })),
+        });
+        if (!card) {
+          await transport.replyText(msg.messageId, "现在没有可选项（比如还没有任务集或版本），先建一个再用。");
+          return true;
+        }
+        await transport.createCard(msg.chatId, card);
         return true;
       }
 

@@ -47,7 +47,7 @@ test.after(() => {
 test("TC-POOL-36 版本命令解析：/version-new、/version-close 各只接受一个参数", () => {
   assert.deepEqual(parsePoolCommand("/version-new 1.4.0"), { kind: "version-new", version: "1.4.0" });
   assert.deepEqual(parsePoolCommand("/version-close 1.4.0"), { kind: "version-close", version: "1.4.0" });
-  assert.equal(parsePoolCommand("/version-new"), undefined, "缺版本号判非法");
+  assert.deepEqual(parsePoolCommand("/version-new"), { kind: "form", form: "version-new" }, "缺版本号发参数卡片");
   assert.equal(parsePoolCommand("/version-new 1.4.0 别的"), undefined, "多参数判非法");
   assert.equal(parsePoolCommand("version-new 1.4.0"), undefined, "必须带前导斜杠");
 });
@@ -64,6 +64,7 @@ test("TC-POOL-37 任务集管理命令解析：改名取最后一段，删除认
     to: "问题",
   });
   assert.equal(parsePoolCommand("/collection-rename 只有一个"), undefined);
+  assert.deepEqual(parsePoolCommand("/collection-rename"), { kind: "form", form: "collection-rename" });
   assert.deepEqual(parsePoolCommand("/collection-delete 线上问题"), {
     kind: "collection-delete",
     collection: "线上问题",
@@ -74,6 +75,7 @@ test("TC-POOL-37 任务集管理命令解析：改名取最后一段，删除认
     collection: "线上问题",
     force: true,
   });
+  assert.deepEqual(parsePoolCommand("/collection-delete"), { kind: "form", form: "collection-delete" });
   assert.equal(parsePoolCommand("/collection-delete --force"), undefined, "只剩 --force 等于没给集名");
 });
 

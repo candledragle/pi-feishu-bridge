@@ -1,0 +1,93 @@
+/**
+ * 参数表单卡片：命令缺参数时发的那张卡。
+ * 只测结构与「选项 → 等价命令文本」的组装，回调执行走 runPoolCommand（已有用例覆盖）。
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { buildArgFormCard, buildArgFormCommand, isArgFormKind, MAX_FORM_TASKS } from "../src/feishu/arg-forms.ts";
+import { parsePoolCommand } from "../src/feishu/requirement-pool.ts";
+
+const planning = [1, 2, 3].map((index) => ({
+  id: `R-20261201-任务${index}`,
+  name: `任务${index}`,
+  pool: "临时池",
+  collection: "",
+  version: "",
+  createdAt: `2026-12-01T0${index}:00:00.000Z`,
+  dir: `/tmp/需求池/规划中/R-20261201-任务${index}`,
+}));
+
+const data = {
+  planning,
+  promoted: [{ id: "R-20261130-已推进", name: "已推进", stage: "测试中" }],
+  collections: [{ name: "线上问题", pool: "临时池" }],
+  versions: [
+    { name: "1.4.0", state: "进行中" },
+    { name: "1.3.0", state: "已关闭" },
+  ],
+};
+
+test("TC-POOL-45 每张参数卡片都有表单与提交按钮，标题按命令区分", () => {
+  const kinds = ["pool-move", "task-move", "collection-move", "collection-rename", "collection-delete", "collection-new", "pool-undo", "version-new", "version-close"] as const;
+  for (const kind of kinds) {
+    const card = buildArgFormCard(kind, data);
+    assert.ok(card, `${kind} 应该能出卡片`);
+    const json = JSON.stringify(card);
+    assert.ok(json.includes('"arg_form"'), `${kind} 缺表单`);
+    assert.ok(json.includes('"arg-form"'), `${kind} 缺提交回调值`);
+    assert.ok((card as any).header.title.content.length > 0, `${kind} 缺标题`);
+  }
+  assert.equal(isArgFormKind("pool-move"), true);
+  assert.equal(isArgFormKind("pool-push"), false);
+});
+
+test("TC-POOL-46 没有可选项时不出卡片（让调用方回文本提示）", () => {
+  const empty = { planning: [], promoted: [], collections: [], versions: [] };
+  for (const kind of ["pool-move", "task-move", "collection-move", "pool-undo", "version-close"] as const) {
+    assert.equal(buildArgFormCard(kind, empty), undefined, `${kind} 空数据应返回 undefined`);
+  }
+  // 只要输入框就能干活的两条，空数据也给卡
+  assert.ok(buildArgFormCard("version-new", empty));
+  assert.ok(buildArgFormCard("collection-new", empty));
+});
+
+test("TC-POOL-47 卡片选项组装成等价命令，且能被 parsePoolCommand 认回", () => {
+  const cases: Array<[Parameters<typeof buildArgFormCommand>[0], Record<string, unknown>, string]> = [
+    ["pool-move", { v1: "2", v2: "版本池" }, "/pool-move 2 版本池"],
+    ["task-move", { v1: "1", v2: "线上问题" }, "/task-move 1 线上问题"],
+    ["collection-move", { v1: "线上问题", v2: "版本池" }, "/collection-move 线上问题 版本池"],
+    ["collection-rename", { v1: "线上问题", text: "线上bug" }, "/collection-rename 线上问题 线上bug"],
+    ["collection-delete", { v1: "线上问题", v2: "force" }, "/collection-delete 线上问题 --force"],
+    ["collection-delete", { v1: "线上问题", v2: "only-empty" }, "/collection-delete 线上问题"],
+    ["collection-new", { text: "支付问题", v2: "版本池" }, "/collection-new 支付问题 版本池"],
+    ["pool-undo", { v1: "R-20261130-已推进" }, "/pool-undo R-20261130-已推进"],
+    ["version-new", { text: "1.5.0" }, "/version-new 1.5.0"],
+    ["version-close", { v1: "1.4.0" }, "/version-close 1.4.0"],
+  ];
+  for (const [kind, formValue, expect] of cases) {
+    const text = buildArgFormCommand(kind, formValue);
+    assert.equal(text, expect);
+    const parsed = text ? parsePoolCommand(text) : undefined;
+    assert.ok(parsed && parsed.kind !== "form", `${expect} 应被解析成可执行命令`);
+  }
+  // 缺必填项时不组装
+  assert.equal(buildArgFormCommand("pool-move", { v1: "2" }), undefined);
+  assert.equal(buildArgFormCommand("version-new", { text: "  " }), undefined);
+  assert.equal(buildArgFormCommand("collection-delete", undefined), undefined);
+});
+
+test("TC-POOL-48 选项超过上限时提示改用手输", () => {
+  const many = Array.from({ length: MAX_FORM_TASKS + 3 }, (_, index) => ({
+    id: `R-20261201-批量${index}`,
+    name: `批量${index}`,
+    pool: "临时池",
+    collection: "",
+    version: "",
+    createdAt: "2026-12-01T00:00:00.000Z",
+    dir: `/tmp/规划中/R-20261201-批量${index}`,
+  }));
+  const card = JSON.stringify(buildArgFormCard("pool-move", { ...data, planning: many }));
+  assert.ok(card.includes("选项过多"), card.slice(0, 200));
+  // 只列前 40 条
+  assert.ok(!card.includes("批量43"), "超出上限的任务不应出现在选项里");
+});
