@@ -27,7 +27,7 @@ import type { FeishuTransport } from "./transport.ts";
 import type { FeishuMessage } from "./types.ts";
 
 /** 从飞书消息里解析出的附件（图片用 image_key，文件用 file_key） */
-export type AttachmentInput = { kind: "image" | "file"; fileKey: string; fileName?: string };
+export type AttachmentInput = { kind: "image" | "file"; fileKey: string; fileName?: string; messageId?: string };
 
 /** 附件处理结果：图片喂模型、文件段落贴进 prompt、失败原因回给用户 */
 export type ProcessedAttachments = {
@@ -49,6 +49,8 @@ export async function processAttachments(
   let skippedImageCount = 0;
 
   for (const attachment of attachments) {
+    // 引用展开出来的附件带父消息 id：资源下载必须用它，用当前消息 id 会 404
+    const sourceMessageId = attachment.messageId || msg.messageId;
     if (attachment.kind === "image") {
       if (!modelSupportsImage) {
         skippedImageCount += 1;
@@ -60,7 +62,7 @@ export async function processAttachments(
       }
       try {
         const resource = await withTimeout(
-          transport.downloadImage(msg.messageId, attachment.fileKey),
+          transport.downloadImage(sourceMessageId, attachment.fileKey),
           15000,
           "图片下载超时",
         );
@@ -96,13 +98,13 @@ export async function processAttachments(
       try {
         // 压缩包可能很大，下载超时比普通文件放宽
         const resource = await withTimeout(
-          transport.downloadMessageResource(msg.messageId, attachment.fileKey, "file"),
+          transport.downloadMessageResource(sourceMessageId, attachment.fileKey, "file"),
           60000,
           `压缩包下载超时：${fileName}`,
         );
-        const savedPath = saveArchiveToInbox(msg.messageId, fileName, resource.bytes);
+        const savedPath = saveArchiveToInbox(sourceMessageId, fileName, resource.bytes);
         debugLog("feishu.handler.archive_saved", {
-          messageId: msg.messageId,
+          messageId: sourceMessageId,
           fileKey: attachment.fileKey,
           path: savedPath,
           bytes: resource.bytes.length,
@@ -110,7 +112,7 @@ export async function processAttachments(
         fileSections.push(buildArchiveSection(fileName, savedPath, resource.bytes.length));
       } catch (error) {
         debugLog("feishu.handler.archive_error", {
-          messageId: msg.messageId,
+          messageId: sourceMessageId,
           fileKey: attachment.fileKey,
           error: error instanceof Error ? error.message : String(error),
         });
@@ -129,13 +131,13 @@ export async function processAttachments(
       try {
         // 文档可能很大（扫描版 PDF、带图 Word），超时同压缩包放宽
         const resource = await withTimeout(
-          transport.downloadMessageResource(msg.messageId, attachment.fileKey, "file"),
+          transport.downloadMessageResource(sourceMessageId, attachment.fileKey, "file"),
           60000,
           `文档下载超时：${fileName}`,
         );
-        const savedPath = saveArchiveToInbox(msg.messageId, fileName, resource.bytes);
+        const savedPath = saveArchiveToInbox(sourceMessageId, fileName, resource.bytes);
         debugLog("feishu.handler.document_saved", {
-          messageId: msg.messageId,
+          messageId: sourceMessageId,
           fileKey: attachment.fileKey,
           path: savedPath,
           bytes: resource.bytes.length,
@@ -143,7 +145,7 @@ export async function processAttachments(
         fileSections.push(buildDocumentSection(fileName, savedPath, resource.bytes.length));
       } catch (error) {
         debugLog("feishu.handler.document_error", {
-          messageId: msg.messageId,
+          messageId: sourceMessageId,
           fileKey: attachment.fileKey,
           error: error instanceof Error ? error.message : String(error),
         });
@@ -162,7 +164,7 @@ export async function processAttachments(
     }
     try {
       const resource = await withTimeout(
-        transport.downloadMessageResource(msg.messageId, attachment.fileKey, "file"),
+        transport.downloadMessageResource(sourceMessageId, attachment.fileKey, "file"),
         15000,
         `文件下载超时：${fileName}`,
       );

@@ -741,7 +741,13 @@ export class FeishuTransport {
     const extracted = extractTextFromMsgType(parent.msgType, parent.content, botOpenId);
     let text = extracted.text.trim();
     if (text.length > maxChars) text = `${text.slice(0, maxChars)}\n…(truncated)`;
-    return { msgType: parent.msgType, text, attachments: extracted.attachments };
+    // 引用消息里的附件要用父消息 id 去换 file_key（用当前消息 id 必然 404）
+    const attachments = (extracted.attachments || []).map((a) => ({ ...a, messageId: targetId }));
+    // 引用文件/图片时正文为空、信息全在附件里：补贴一句说明，否则整条引用会被上游按空文本丢掉
+    if (!text && attachments.length > 0) {
+      text = `（引用了一条 ${parent.msgType} 消息，内容已按附件下载，见下方附件段落）`;
+    }
+    return { msgType: parent.msgType, text, attachments };
   }
 
   async downloadMessageResource(messageId: string, fileKey: string, type: "image" | "file"): Promise<{ bytes: Buffer; mimeType?: string }> {

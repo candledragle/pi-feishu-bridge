@@ -147,6 +147,12 @@ export type FeishuAttachment = {
   kind: "image" | "file";
   fileKey: string;
   fileName?: string;
+  /**
+   * 附件所属消息 id。当前消息的附件留空（下载时回退到 msg.messageId）；
+   * 引用（@机器人 + 引用某条消息）展开出来的附件必须填父消息 id，
+   * 否则用当前消息 id 去换 file_key 会 404。
+   */
+  messageId?: string;
 };
 
 export type FeishuCardAction = {
