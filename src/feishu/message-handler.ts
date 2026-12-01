@@ -514,6 +514,8 @@ export class FeishuMessageHandler {
           versionCount: tasks.filter((t) => t.pool === "版本池").length,
           collectionCount: collections.length,
           looseCount: tasks.filter((t) => !t.collection).length,
+          // 新建任务时可下拉选任务集（可不选）
+          collections: collections.map((c) => ({ name: c.name, pool: c.pool })),
         });
         await transport.createCard(msg.chatId, card);
         return true;

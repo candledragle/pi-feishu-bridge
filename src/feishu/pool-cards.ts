@@ -11,6 +11,12 @@ import { PLANNING_STAGE_DIR } from "./requirement-pool.ts";
 /** 卡片里最多能列多少个选项（再多用户也点不过来，且卡片有体量上限） */
 export const MAX_CARD_TASKS = 40;
 
+/** 新建任务时可选的任务集个数上限（与参数卡片保持一致） */
+export const MAX_CARD_COLLECTIONS = 20;
+
+/** 任务集下拉里「不归集」的占位值：飞书下拉的空值不可靠，用显式标记 */
+export const NO_COLLECTION = "__none__";
+
 /** 版本号格式：允许 1.2.0 / v1.2 / 2026.11 这类，最长 20 字 */
 const VERSION_PATTERN = /^[A-Za-z0-9._-]{1,20}$/;
 
@@ -97,6 +103,8 @@ export type PoolPanelStats = {
   collectionCount: number;
   /** 还没归集的任务数（引导用户去 /task-move） */
   looseCount: number;
+  /** 现有任务集（名字 + 所属池）：新建任务时下拉里可选，也可不选 */
+  collections?: Array<{ name: string; pool: string }>;
 };
 
 /** 面板上的按钮动作 */
@@ -109,7 +117,7 @@ export type PoolPanelAction =
   | { op: "collections" }
   /** 建任务集：名字为空时把空串交给上层报错，不要静默丢弃 */
   | { op: "collection-new"; pool: "临时池" | "版本池"; name: string }
-  | { op: "new"; pool: "临时池" | "版本池"; desc: string };
+  | { op: "new"; pool: "临时池" | "版本池"; desc: string; /** 空串 = 不归集 */ collection: string };
 
 /**
  * 任务池面板卡片：把「记命令名」换成「点按钮」。
@@ -120,6 +128,25 @@ export function buildPoolPanelCard(stats: PoolPanelStats): Record<string, unknow
     `临时池 ${stats.tempCount} 条 · 版本池 ${stats.versionCount} 条`,
     `任务集 ${stats.collectionCount} 个 · 未归集 ${stats.looseCount} 条`,
   ].join("\n");
+  // 新建任务时可选任务集；没建过任何集就不出这个下拉（一个只有「不归集」的控件没意义）
+  const collectionOptions = (stats.collections ?? []).slice(0, MAX_CARD_COLLECTIONS).map((item) => ({
+    text: { tag: "plain_text", content: `${item.name}（${item.pool}）` },
+    value: item.name,
+  }));
+  const collectionSelect =
+    collectionOptions.length > 0
+      ? [
+          {
+            tag: "select_static",
+            name: "collection",
+            placeholder: { tag: "plain_text", content: "任务集（可不选 = 不归集）" },
+            options: [
+              { text: { tag: "plain_text", content: "不归集" }, value: NO_COLLECTION },
+              ...collectionOptions,
+            ],
+          },
+        ]
+      : [];
   return {
     config: { wide_screen_mode: true },
     header: {
@@ -147,6 +174,7 @@ export function buildPoolPanelCard(stats: PoolPanelStats): Record<string, unknow
               { text: { tag: "plain_text", content: "版本池" }, value: "版本池" },
             ],
           },
+          ...collectionSelect,
           {
             tag: "button",
             name: "pool_new_submit",
@@ -257,7 +285,11 @@ export function parsePoolPanelActionValue(
     const form = formValue as Record<string, unknown>;
     const desc = typeof form.desc === "string" ? form.desc.trim() : "";
     if (!desc) return undefined;
-    return { op: "new", pool: poolOf(form.pool), desc: desc.slice(0, 200) };
+    // 任务集可留空：显式「不归集」标记与空值都归成空串
+    const rawCollection = typeof form.collection === "string" ? form.collection : "";
+    const collection =
+      rawCollection && rawCollection !== NO_COLLECTION ? rawCollection.trim().slice(0, 30) : "";
+    return { op: "new", pool: poolOf(form.pool), desc: desc.slice(0, 200), collection };
   }
   if (op === "list") {
     // 不带 pool = 看两个池（跨池筛选）；带了就只看那一个

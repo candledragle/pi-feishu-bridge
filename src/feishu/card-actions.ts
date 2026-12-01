@@ -157,10 +157,11 @@ export function createCardActionHandler(
         await transport.createCard(action.chatId, card);
         return;
       }
-      // op === "new"：直接建一条规划中任务
+      // op === "new"：直接建一条规划中任务（任务集可选，空串 = 不归集）
       const created = createPlannedTask(root, {
         desc: panelAction.desc,
         pool: panelAction.pool,
+        collection: panelAction.collection,
         requester: action.operatorOpenId,
         requesterName: await resolveUserName(action.operatorOpenId, loadConfig()),
         now: new Date(),
@@ -168,10 +169,10 @@ export function createCardActionHandler(
       await transport.sendText(
         action.chatId,
         created.ok
-          ? `已加入${panelAction.pool}：${created.id}\n状态：规划中（点「推进到版本」或用 /pool-push 推进）`
+          ? `已加入${panelAction.pool}${panelAction.collection ? `（任务集：${panelAction.collection}）` : ""}：${created.id}\n状态：规划中（点「推进到版本」或用 /pool-push 推进）`
           : `建任务失败：${created.error}`,
       );
-      debugLog("feishu.pool.panel_new", { ok: created.ok, id: created.id });
+      debugLog("feishu.pool.panel_new", { ok: created.ok, id: created.id, collection: panelAction.collection });
       return;
     }
 

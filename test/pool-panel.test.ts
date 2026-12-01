@@ -26,6 +26,46 @@ import {
 
 const roots: string[] = [];
 
+test("TC-POOL-94 面板新建任务可选任务集，不选则不归集", () => {
+  // 有任务集：下拉里先放「不归集」，再列现有集（标出所属池）
+  const card = buildPoolPanelCard({
+    tempCount: 1,
+    versionCount: 0,
+    collectionCount: 1,
+    looseCount: 0,
+    collections: [{ name: "测试集", pool: "临时池" }],
+  });
+  const form = (card.elements as any[]).find((el) => el.name === "pool_new_form");
+  assert.ok(form, "缺新建任务表单");
+  const select = (form.elements as any[]).find((el: any) => el.name === "collection");
+  assert.ok(select, "有任务集时应出现任务集下拉");
+  assert.deepEqual(
+    (select.options as any[]).map((opt) => opt.value),
+    ["__none__", "测试集"],
+  );
+  assert.equal(select.options[1].text.content, "测试集（临时池）", "选项带所属池，避免同名集选错");
+
+  // 不选 = 不归集（显式标记与空值都归成空串）
+  assert.deepEqual(parsePoolPanelActionValue({ op: "new" }, { desc: "X", collection: "__none__" }), {
+    op: "new",
+    pool: "临时池",
+    desc: "X",
+    collection: "",
+  });
+  // 选了集就带进创建入参
+  assert.deepEqual(parsePoolPanelActionValue({ op: "new" }, { desc: "X", collection: "测试集" }), {
+    op: "new",
+    pool: "临时池",
+    desc: "X",
+    collection: "测试集",
+  });
+
+  // 没建过任何集：不渲染一个只有「不归集」的下拉
+  const bare = buildPoolPanelCard({ tempCount: 0, versionCount: 0, collectionCount: 0, looseCount: 0 });
+  const bareForm = (bare.elements as any[]).find((el) => el.name === "pool_new_form");
+  assert.equal((bareForm.elements as any[]).some((el: any) => el.name === "collection"), false);
+});
+
 function makePool(): string {
   const base = mkdtempSync(join(tmpdir(), "pi-panel-"));
   roots.push(base);
@@ -101,15 +141,16 @@ test("TC-POOL-30 面板卡片：有新建表单 + 五个按钮", () => {
 test("TC-POOL-31 面板回调解析：新建 / 看池 / 帮助 / 未知", () => {
   assert.deepEqual(
     parsePoolPanelActionValue({ op: "new" }, { desc: "  登录页 卡顿 ", pool: "版本池" }),
-    { op: "new", pool: "版本池", desc: "登录页 卡顿" },
+    { op: "new", pool: "版本池", desc: "登录页 卡顿", collection: "" },
   );
   // 描述为空时不认（避免建出「未命名任务」）
   assert.equal(parsePoolPanelActionValue({ op: "new" }, { desc: "   " }), undefined);
-  // 池缺省落临时池
+  // 池缺省落临时池，任务集缺省 = 不归集
   assert.deepEqual(parsePoolPanelActionValue({ op: "new" }, { desc: "X" }), {
     op: "new",
     pool: "临时池",
     desc: "X",
+    collection: "",
   });
   assert.deepEqual(parsePoolPanelActionValue({ op: "list", pool: "版本池" }), { op: "list", pool: "版本池" });
   assert.deepEqual(parsePoolPanelActionValue({ op: "help" }), { op: "help" });
