@@ -25,6 +25,7 @@ import {
   buildAnnouncementText,
   buildGroupName,
   createRequirementGroup,
+  resolveVisibleMembers,
   sendGroupAnnouncement,
 } from "./group-provision.ts";
 import { parseStopTaskActionValue } from "./reply-card.ts";
@@ -78,8 +79,10 @@ export function createCardActionHandler(
         const brief = findNeedBrief(root, id);
         if (!brief) continue;
         const groupName = buildGroupName(new Date(), brief.name);
+        // 群成员 = 能用 KK 的全部员工 + 点卡片的人 + 需求提出人
+        const visible = await resolveVisibleMembers(transport);
         const members = Array.from(
-          new Set([action.operatorOpenId, brief.requester ?? ""].filter(Boolean)),
+          new Set([...visible, action.operatorOpenId, brief.requester ?? ""].filter(Boolean)),
         );
         const created = await createRequirementGroup(transport, { name: groupName, memberOpenIds: members });
         if (!created.ok) {

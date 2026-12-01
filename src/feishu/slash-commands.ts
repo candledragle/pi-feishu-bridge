@@ -74,6 +74,10 @@ export const FEISHU_SLASH_COMMANDS: SlashCommandSpec[] = [
   { command: "pool-move", zh: "任务换池：/pool-move <需求ID> <临时池|版本池>（仅私聊）", en: "Move task between pools: /pool-move <id> <pool> (DM only)" },
   { command: "version-list", zh: "版本清单：各版本需求数与状态分布（仅私聊）", en: "Version list with counts (DM only)" },
   { command: "pool-sync", zh: "从 feedback 机器人拉新问题入版本池（仅私聊）", en: "Pull new feedback records into the version pool (DM only)" },
+  { command: "collection-new", zh: "新建任务集（池 → 集 → 任务 三层，仅私聊）", en: "Create a task collection (DM only)" },
+  { command: "collection-list", zh: "列出任务集与各自任务数（仅私聊）", en: "List task collections (DM only)" },
+  { command: "task-move", zh: "把任务移到任意任务集：/task-move <任务ID> <任务集>（仅私聊）", en: "Move a task into a collection (DM only)" },
+  { command: "collection-move", zh: "任务集整体换池：/collection-move <任务集> <临时池|版本池>（仅私聊）", en: "Move a collection to another pool (DM only)" },
 ];
 
 const API_PATH = "/open-apis/application/v7/app_slash_commands";

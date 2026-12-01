@@ -28,6 +28,7 @@ import {
   buildAnnouncementText,
   buildGroupName,
   createRequirementGroup,
+  resolveVisibleMembers,
   sendGroupAnnouncement,
 } from "./group-provision.ts";
 import { ReplyCard, resolveCardTarget } from "./reply-card.ts";
@@ -628,8 +629,11 @@ export async function provisionGroupsFor(
     const brief = findNeedBrief(root, id);
     if (!brief) continue;
     const groupName = buildGroupName(new Date(), brief.name);
-    // 拉人：推送人 + 需求提出人（去重、过滤空）。只建不加人的群等于白建，用户根本看不到
-    const members = Array.from(new Set([...memberOpenIds, brief.requester ?? ""].filter(Boolean)));
+    // 群成员 = 能用 KK 的全部员工 + 推送人 + 需求提出人（只建不加人的群等于白建，用户根本看不到）
+    const visible = await resolveVisibleMembers(transport);
+    const members = Array.from(
+      new Set([...visible, ...memberOpenIds, brief.requester ?? ""].filter(Boolean)),
+    );
     const created = await createRequirementGroup(transport, { name: groupName, memberOpenIds: members });
     if (!created.ok) {
       // 把失败原因写进 manifest，事后不用翻日志也能查（键 group_error）

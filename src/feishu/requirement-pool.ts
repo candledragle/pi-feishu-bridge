@@ -11,20 +11,32 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { dirname, isAbsolute, join } from "node:path";
 import { debugLog } from "./debug.ts";
 import {
+  ensureCollection,
+  findCollection,
+  formatCollectionList,
+  readCollections,
+  writeCollectionsSafe,
+} from "./collections.ts";
+import {
+  PLANNING_STAGE_DIR,
+  POOL_VALUES,
+  UNASSIGNED_COLLECTION,
+  UNASSIGNED_POOL,
+  type PoolName,
+} from "./pool-types.ts";
+import {
   REQUIREMENT_POOL_SEGMENTS,
   REQUIREMENT_STATUS_DIRS,
   resolvePoolRoot,
 } from "./requirement-list.ts";
 
-/** 池任务所在阶段目录：规划中的任务都躺在这里 */
-export const PLANNING_STAGE_DIR = "规划中";
-
-/** 两个池子的名字，必须与用户口径完全一致（面板、卡片、manifest 都用它） */
-export const POOL_VALUES = ["临时池", "版本池"] as const;
-export type PoolName = (typeof POOL_VALUES)[number];
-
-/** manifest 缺 pool 字段时的展示值（存量需求都没有这个字段） */
-export const UNASSIGNED_POOL = "未入池";
+export {
+  PLANNING_STAGE_DIR,
+  POOL_VALUES,
+  UNASSIGNED_POOL,
+  UNASSIGNED_COLLECTION,
+} from "./pool-types.ts";
+export type { PoolName } from "./pool-types.ts";
 
 /** `/pool-by` 的姓名等参数最多这么长，超了直接判非法，避免把整段话当人名 */
 const MAX_ARG_LENGTH = 200;
@@ -38,13 +50,23 @@ export type PoolCommand =
   /** `/pool-push` 不带参数：上层发勾选卡片，而不是提示用法 */
   | { kind: "card" }
   /** `/pool-sync`：从 feedback 多维表格拉新记录入版本池（异步，由 handler 执行） */
-  | { kind: "sync" };
+  | { kind: "sync" }
+  /** `/collection-new <名字> [池]`：建任务集（默认临时池） */
+  | { kind: "collection-new"; name: string; pool: PoolName }
+  /** `/collection-list`：列任务集与各自任务数 */
+  | { kind: "collection-list" }
+  /** `/task-move <任务ID> <任务集>`：把任务移到任意任务集（集不存在则自动建） */
+  | { kind: "task-move"; id: string; collection: string }
+  /** `/collection-move <任务集> <池>`：整个任务集换池（其下任务一起换） */
+  | { kind: "collection-move"; collection: string; pool: PoolName };
 
 /** 池子任务记录：只带输出与推进需要的字段 */
 export type PoolTask = {
   id: string;
   name: string;
   pool: string;
+  /** 所属任务集；空串 = 未归集 */
+  collection: string;
   version: string;
   createdAt: string;
   dir: string;
@@ -58,6 +80,10 @@ const POOL_COMMAND_NAMES = [
   "pool-move",
   "version-list",
   "pool-sync",
+  "collection-new",
+  "collection-list",
+  "task-move",
+  "collection-move",
 ] as const;
 
 export function isPoolCommandName(name: string): boolean {
@@ -106,6 +132,30 @@ export function parsePoolCommand(text: string): PoolCommand | undefined {
       return rest ? undefined : { kind: "versions" };
     case "pool-sync":
       return rest ? undefined : { kind: "sync" };
+    case "collection-new": {
+      // `/collection-new <名字> [临时池|版本池]`，池缺省为临时池
+      const tokens = rest.split(" ").filter(Boolean);
+      if (tokens.length === 0 || tokens.length > 2) return undefined;
+      const pool = (tokens[1] ?? "临时池") as PoolName;
+      if (!POOL_VALUES.includes(pool)) return undefined;
+      return { kind: "collection-new", name: tokens[0], pool };
+    }
+    case "collection-list":
+      return rest ? undefined : { kind: "collection-list" };
+    case "task-move": {
+      // `/task-move <任务ID> <任务集名字>`（集名字允许带空格，取后两段之前的部分作 ID）
+      const tokens = rest.split(" ").filter(Boolean);
+      if (tokens.length < 2) return undefined;
+      return { kind: "task-move", id: tokens[0], collection: tokens.slice(1).join(" ") };
+    }
+    case "collection-move": {
+      // `/collection-move <任务集名字> <池>`，最后一段是池，前面都算集名字
+      const tokens = rest.split(" ").filter(Boolean);
+      if (tokens.length < 2) return undefined;
+      const pool = tokens[tokens.length - 1] as PoolName;
+      if (!POOL_VALUES.includes(pool)) return undefined;
+      return { kind: "collection-move", collection: tokens.slice(0, -1).join(" "), pool };
+    }
     default:
       return undefined;
   }
@@ -171,7 +221,14 @@ function allocateNeedId(poolRoot: string, name: string, now: Date): string {
 /** 建一条「规划中」的任务，返回需求ID 与目录 */
 export function createPlannedTask(
   poolRoot: string,
-  input: { desc: string; pool: PoolName; requester?: string; requesterName?: string; now: Date },
+  input: {
+    desc: string;
+    pool: PoolName;
+    requester?: string;
+    requesterName?: string;
+    collection?: string;
+    now: Date;
+  },
 ): { ok: boolean; id?: string; dir?: string; error?: string } {
   const name = shortenName(input.desc);
   const id = allocateNeedId(poolRoot, name, input.now);
@@ -193,6 +250,7 @@ export function createPlannedTask(
     updated_at: nowIso,
     ends: ["proto"],
     pool: input.pool,
+    collection: input.collection || "",
     version: "",
     group_chat_id: "",
   };
@@ -250,6 +308,7 @@ export function readPoolTasks(poolRoot: string, pool?: PoolName): PoolTask[] {
       id: typeof data.id === "string" && data.id ? data.id : entry,
       name: typeof data.name === "string" && data.name ? data.name : entry,
       pool: typeof data.pool === "string" && data.pool ? data.pool : UNASSIGNED_POOL,
+      collection: typeof data.collection === "string" ? data.collection : "",
       version: typeof data.version === "string" ? data.version : "",
       createdAt: typeof data.created_at === "string" ? data.created_at : "",
       dir: taskDir,
@@ -270,7 +329,8 @@ export function formatPoolList(pool: PoolName, tasks: PoolTask[]): string {
   const lines = [`${pool} · 共 ${tasks.length} 条`];
   tasks.forEach((t, i) => {
     const version = t.version ? ` · ${t.version}` : "";
-    lines.push(`${i + 1}. ${t.id} · ${t.name}${version}`);
+    const collection = t.collection ? ` · ${t.collection}` : ` · ${UNASSIGNED_COLLECTION}`;
+    lines.push(`${i + 1}. ${t.id} · ${t.name}${version}${collection}`);
   });
   return lines.join("\n");
 }
@@ -392,6 +452,61 @@ export function formatVersionList(items: Array<{ version: string; count: number;
 }
 
 /** 命令执行入口：返回给用户的文本；写操作失败时把原因原样告诉用户 */
+
+/** 把任务移到任务集：集不存在则自动建（池 = 任务当前所在池） */
+export function moveTaskToCollection(
+  poolRoot: string,
+  id: string,
+  collection: string,
+  now: Date,
+): { ok: boolean; createdCollection?: boolean; error?: string } {
+  const dir = join(poolRoot, PLANNING_STAGE_DIR, id);
+  if (!existsSync(join(dir, "manifest.json"))) {
+    return { ok: false, error: `规划中找不到任务 ${id}（推进到版本后的任务不在池里）` };
+  }
+  const data = readManifest(dir);
+  if (!data) return { ok: false, error: `任务 ${id} 的 manifest 不是合法 JSON` };
+  const name = collection.trim();
+  if (!name) return { ok: false, error: "任务集名字不能为空" };
+  const poolName = (typeof data.pool === "string" && (POOL_VALUES as readonly string[]).includes(data.pool)
+    ? data.pool
+    : "临时池") as PoolName;
+  const ensured = ensureCollection(poolRoot, name, poolName, now);
+  if (!ensured.ok) return { ok: false, error: ensured.error };
+  data.collection = name;
+  data.updated_at = now.toISOString();
+  writeFileAtomic(join(dir, "manifest.json"), `${JSON.stringify(data, null, 2)}\n`);
+  debugLog("feishu.pool.task_moved_collection", { id, collection: name, created: ensured.created });
+  return { ok: true, createdCollection: ensured.created };
+}
+
+/** 整个任务集换池：改集清单的 pool，并把其下所有任务的 pool 一起改 */
+export function moveCollectionToPool(
+  poolRoot: string,
+  collection: string,
+  pool: PoolName,
+  now: Date,
+): { ok: boolean; moved: number; error?: string } {
+  const name = collection.trim();
+  const record = findCollection(poolRoot, name);
+  if (!record) return { ok: false, moved: 0, error: `找不到任务集「${name}」` };
+  const all = readCollections(poolRoot).map((c) => (c.name === name ? { ...c, pool } : c));
+  writeCollectionsSafe(poolRoot, all);
+  let moved = 0;
+  for (const task of readPoolTasks(poolRoot)) {
+    if (task.collection !== name) continue;
+    const file = join(task.dir, "manifest.json");
+    const data = readManifest(task.dir);
+    if (!data) continue;
+    data.pool = pool;
+    data.updated_at = now.toISOString();
+    writeFileAtomic(file, `${JSON.stringify(data, null, 2)}\n`);
+    moved += 1;
+  }
+  debugLog("feishu.pool.collection_moved", { collection: name, pool, moved });
+  return { ok: true, moved };
+}
+
 export function runPoolCommand(
   cwd: string,
   command: PoolCommand,
@@ -431,6 +546,26 @@ export function runPoolCommand(
     }
     case "versions":
       return formatVersionList(listVersions(pool.root));
+    case "collection-new": {
+      const ensured = ensureCollection(pool.root, command.name, command.pool, new Date());
+      if (!ensured.ok) return ensured.error;
+      return ensured.created
+        ? `已新建任务集「${command.name}」（${command.pool}）。用 /task-move <任务ID> ${command.name} 把任务放进去。`
+        : `任务集「${command.name}」已存在（${command.pool}），不用重复建。`;
+    }
+    case "collection-list":
+      return formatCollectionList(pool.root, readPoolTasks(pool.root));
+    case "task-move": {
+      const moved = moveTaskToCollection(pool.root, command.id, command.collection, new Date());
+      if (!moved.ok) return moved.error;
+      const extra = moved.createdCollection ? `（顺带新建了任务集「${command.collection}」）` : "";
+      return `已把 ${command.id} 移到任务集「${command.collection}」${extra}。`;
+    }
+    case "collection-move": {
+      const moved = moveCollectionToPool(pool.root, command.collection, command.pool, new Date());
+      if (!moved.ok) return moved.error;
+      return `已把任务集「${command.collection}」移到${command.pool}，其下 ${moved.moved} 个任务一并换池。`;
+    }
     case "card":
     case "sync":
       // 卡片与拉表都是异步的，由 handler 直接处理；这里不该被调用，返回空串让上层兜底

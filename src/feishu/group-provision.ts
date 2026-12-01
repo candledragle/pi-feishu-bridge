@@ -121,3 +121,64 @@ export function rememberGroupChat(
   data.group_chat_id = chatId;
   writeManifest(needDir, data);
 }
+
+/** 建群一次最多拉的人数（飞书单次建群的成员上限，留点余量） */
+export const MAX_GROUP_MEMBERS = 90;
+
+/**
+ * 取「能使用 KK 的所有内部员工」的 open_id：
+ * 1. `/contact/v3/scopes` 返回应用的通讯录权限范围（user_ids + department_ids），
+ *    应用可见范围设成「全部成员」时 user_ids 为空、department_ids 非空；
+ * 2. 对每个部门用 `find_by_department` 展开成员（缺通讯录权限时返回 403，按空处理并留痕）。
+ * 失败一律降级为空数组：宁可只拉已知的人，也不要因为查通讯录失败而建不出群。
+ */
+export async function resolveVisibleMembers(transport: FeishuTransport): Promise<string[]> {
+  const ids = new Set<string>();
+  try {
+    const res = await transport.requestApi<{
+      code?: number;
+      msg?: string;
+      data?: { user_ids?: string[]; department_ids?: string[] };
+    }>({
+      url: "/open-apis/contact/v3/scopes",
+      method: "GET",
+      params: { user_id_type: "open_id", page_size: 100 },
+    });
+    const userIds = res?.data?.user_ids ?? [];
+    for (const id of userIds) if (id) ids.add(id);
+    const departmentIds = (res?.data?.department_ids ?? []).filter(Boolean);
+    for (const departmentId of departmentIds.slice(0, 20)) {
+      try {
+        const page = await transport.requestApi<{
+          code?: number;
+          data?: { items?: Array<{ open_id?: string }>; has_more?: boolean; page_token?: string };
+        }>({
+          url: "/open-apis/contact/v3/users/find_by_department",
+          method: "GET",
+          params: {
+            department_id: departmentId,
+            user_id_type: "open_id",
+            page_size: 100,
+            department_id_type: "open_department_id",
+          },
+        });
+        for (const item of page?.data?.items ?? []) {
+          if (item?.open_id) ids.add(item.open_id);
+        }
+      } catch (err) {
+        debugLog("feishu.group.department_failed", {
+          departmentId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    debugLog("feishu.group.members_resolved", {
+      users: userIds.length,
+      departments: departmentIds.length,
+      total: ids.size,
+    });
+  } catch (err) {
+    debugLog("feishu.group.scopes_failed", { error: err instanceof Error ? err.message : String(err) });
+  }
+  return Array.from(ids).slice(0, MAX_GROUP_MEMBERS);
+}
