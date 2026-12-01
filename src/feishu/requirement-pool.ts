@@ -56,6 +56,8 @@ export type PoolCommand =
   | { kind: "sync" }
   /** 命令缺参数：上层发参数表单卡片，而不是只提示用法 */
   | { kind: "form"; form: ArgFormKind }
+  /** `/pool-edit <序号|需求ID> <补充内容>`：把补充内容追加到 01-需求.md */
+  | { kind: "edit"; id: string; text: string }
   /** `/collection-new <名字> [池]`：建任务集（默认临时池） */
   | { kind: "collection-new"; name: string; pool: PoolName }
   /** `/collection-list`：列任务集与各自任务数 */
@@ -107,6 +109,7 @@ const POOL_COMMAND_NAMES = [
   "version-close",
   "collection-rename",
   "collection-delete",
+  "pool-edit",
 ] as const;
 
 export function isPoolCommandName(name: string): boolean {
@@ -147,6 +150,12 @@ export function parsePoolCommand(text: string): PoolCommand | undefined {
         return desc ? { kind: "new", pool: tail, desc } : undefined;
       }
       return { kind: "new", pool: "临时池", desc: rest };
+    }
+    case "pool-edit": {
+      const tokens = rest.split(" ").filter(Boolean);
+      if (tokens.length === 0) return { kind: "form", form: "pool-edit" };
+      if (tokens.length < 2) return undefined;
+      return { kind: "edit", id: tokens[0], text: tokens.slice(1).join(" ") };
     }
     case "pool-temp":
       return rest ? undefined : { kind: "list", pool: "临时池" };
@@ -787,6 +796,49 @@ export function resolvePromotedRef(
 }
 
 /**
+ * 把补充内容追加到任务的 `01-需求.md`（原文不改，另起「补充说明」小节存证）。
+ * 只动这一个文件 + manifest 的 updated_at：需求正文的正式改写仍由 agent 在会话里做。
+ */
+export function appendNeedNote(
+  poolRoot: string,
+  ref: string,
+  text: string,
+  now: Date = new Date(),
+): { ok: boolean; id?: string; error?: string } {
+  const note = text.trim();
+  if (!note) return { ok: false, error: "补充内容不能为空" };
+  // 序号按规划中清单算；直接给需求ID 则任何阶段都认
+  let id = ref.trim().replace(/^#/, "");
+  if (/^\d+$/.test(id)) {
+    const resolved = resolveTaskRefs(poolRoot, [id]);
+    if (resolved.errors.length > 0) return { ok: false, error: resolved.errors[0] };
+    id = resolved.ids[0];
+  }
+  const found = findTaskAnywhere(poolRoot, id);
+  if (!found) return { ok: false, error: `任何阶段都找不到任务 ${id}` };
+  const file = join(found.dir, "01-需求.md");
+  const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const existing = existsSync(file) ? readFileSync(file, "utf8") : `# ${id}\n`;
+  const next = `${existing.replace(/\s+$/, "")}\n\n## 补充说明（${stamp}）\n\n${note}\n`;
+  try {
+    writeFileAtomic(file, next);
+    const data = readManifest(found.dir);
+    if (data) {
+      writeFileAtomic(
+        join(found.dir, "manifest.json"),
+        `${JSON.stringify({ ...data, updated_at: now.toISOString() }, null, 2)}\n`,
+      );
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    debugLog("feishu.pool.edit_failed", { id, error: message });
+    return { ok: false, id, error: `写需求说明失败：${message}` };
+  }
+  debugLog("feishu.pool.edited", { id, stage: found.stage, length: note.length });
+  return { ok: true, id };
+}
+
+/**
  * 撤销推进：把任务从后面阶段搬回规划中，清掉版本/计划时间/头像记录。
  * 群不删（机器人没有解散群权限），只在回复里提示群号，让人手工处理。
  */
@@ -923,6 +975,11 @@ export function runPoolCommand(
       const moved = moveCollectionToPool(pool.root, command.collection, command.pool, new Date());
       if (!moved.ok) return moved.error;
       return `已把任务集「${command.collection}」移到${command.pool}，其下 ${moved.moved} 个任务一并换池。`;
+    }
+    case "edit": {
+      const edited = appendNeedNote(pool.root, command.id, command.text, new Date());
+      if (!edited.ok) return edited.error ?? "补充失败";
+      return `已补充到 ${edited.id} 的需求说明（01-需求.md 末尾新增「补充说明」小节）。`;
     }
     case "undo": {
       const undone = undoTask(pool.root, command.ref, new Date());

@@ -19,7 +19,7 @@ import {
   runPoolCommand,
 } from "../src/feishu/requirement-pool.ts";
 import { buildStageAnnouncementText, planAnnouncements } from "../src/feishu/stage-announcement.ts";
-import { buildPoolPanelCard, parsePoolPanelActionValue } from "../src/feishu/pool-cards.ts";
+import { buildPoolPanelCard, parsePoolPanelActionValue, poolHelpText } from "../src/feishu/pool-cards.ts";
 import { closeVersion, ensureVersion, isVersionClosed, readVersions } from "../src/feishu/versions.ts";
 import { parseBotCommand } from "../src/feishu/messages.ts";
 
@@ -216,4 +216,40 @@ test("TC-POOL-44 /pool-new 可显式指定池，缺省仍是临时池", () => {
   const tasks = readPoolTasks(join(base, "知识库", "需求池"), "版本池");
   assert.equal(tasks.length, 1);
   assert.equal(tasks[0].pool, "版本池");
+});
+
+test("TC-POOL-49 /pool-edit：无参发卡片、有参追加到 01-需求.md", () => {
+  assert.deepEqual(parsePoolCommand("/pool-edit"), { kind: "form", form: "pool-edit" });
+  assert.deepEqual(parsePoolCommand("/pool-edit 1 验收要覆盖断网"), {
+    kind: "edit",
+    id: "1",
+    text: "验收要覆盖断网",
+  });
+  assert.equal(parsePoolCommand("/pool-edit 1"), undefined, "只给序号算半参数，不认");
+
+  const { base, root } = makePool();
+  const now = new Date("2026-12-01T10:00:00.000Z");
+  const created = createPlannedTask(root, { desc: "补充需求测试", pool: "临时池", now });
+  assert.ok(created.dir);
+  const before = readFileSync(join(created.dir as string, "01-需求.md"), "utf8");
+
+  const out = runPoolCommand(base, { kind: "edit", id: "1", text: "上线范围：仅安卓" });
+  assert.ok(out.includes("已补充到"), out);
+  const after = readFileSync(join(created.dir as string, "01-需求.md"), "utf8");
+  assert.ok(after.startsWith(before.trimEnd()), "原文不能改，只能在后面追加");
+  assert.ok(after.includes("## 补充说明（2026-12-01）"), after);
+  assert.ok(after.includes("上线范围：仅安卓"), after);
+
+  // 按需求ID 也能补，且可以连着补两次
+  runPoolCommand(base, { kind: "edit", id: created.id as string, text: "验收：断网可恢复" });
+  const twice = readFileSync(join(created.dir as string, "01-需求.md"), "utf8");
+  assert.ok(twice.includes("验收：断网可恢复"), twice);
+  assert.ok(twice.includes("上线范围：仅安卓"), "前一次补充不能被覆盖");
+
+  // 找不到任务 / 空内容都要报错而不是静默
+  assert.ok(runPoolCommand(base, { kind: "edit", id: "99", text: "x" }).includes("超出范围"));
+  assert.ok(runPoolCommand(base, { kind: "edit", id: "R-不存在", text: "x" }).includes("找不到"));
+
+  // 帮助里能看到这条命令
+  assert.ok(poolHelpText().includes("/pool-edit"), poolHelpText());
 });

@@ -20,7 +20,8 @@ export type ArgFormKind =
   | "collection-new"
   | "pool-undo"
   | "version-new"
-  | "version-close";
+  | "version-close"
+  | "pool-edit";
 
 export const ARG_FORM_KINDS: ArgFormKind[] = [
   "pool-move",
@@ -32,6 +33,7 @@ export const ARG_FORM_KINDS: ArgFormKind[] = [
   "pool-undo",
   "version-new",
   "version-close",
+  "pool-edit",
 ];
 
 export function isArgFormKind(value: string): value is ArgFormKind {
@@ -64,6 +66,10 @@ const FORM_META: Record<ArgFormKind, { title: string; hint: string }> = {
   "pool-undo": { title: "撤销推进", hint: "选一个已推进的任务，退回「规划中」并清空版本信息。" },
   "version-new": { title: "新建版本", hint: "填版本号（如 1.4.0），之后可往这个版本推进任务。" },
   "version-close": { title: "关闭版本", hint: "选一个进行中的版本；关掉后不能再往里推进。" },
+  "pool-edit": {
+    title: "补充需求说明",
+    hint: "选一条规划中的任务，填要补充的内容；会追加到 01-需求.md 末尾的「补充说明」小节。",
+  },
 };
 
 function plainOption(text: string, value: string) {
@@ -101,6 +107,7 @@ export function buildArgFormCard(kind: ArgFormKind, data: ArgFormData): Record<s
   let select: Record<string, unknown> | undefined;
 
   switch (kind) {
+    case "pool-edit":
     case "pool-move":
     case "task-move": {
       const options = taskOptions(data.planning, []);
@@ -180,6 +187,9 @@ export function buildArgFormCard(kind: ArgFormKind, data: ArgFormData): Record<s
   if (kind === "version-new") {
     elements.push(inputElement("text", "版本号", "如 1.4.0", true));
   }
+  if (kind === "pool-edit") {
+    elements.push(inputElement("text", "补充内容", "比如：上线范围、验收标准、关联模块…", true));
+  }
 
   const truncated =
     data.planning.length > MAX_FORM_TASKS || data.promoted.length > MAX_FORM_TASKS || data.collections.length > MAX_FORM_ITEMS
@@ -248,5 +258,7 @@ export function buildArgFormCommand(kind: ArgFormKind, formValue: Record<string,
       return text ? `/version-new ${text}` : undefined;
     case "version-close":
       return v1 ? `/version-close ${v1}` : undefined;
+    case "pool-edit":
+      return v1 && text ? `/pool-edit ${v1} ${text}` : undefined;
   }
 }

@@ -259,6 +259,7 @@ export function getCommandList(): string {
     "/pool — 任务池按钮面板（新建 / 看池 / 推进 / 全部命令）",
     "/pool-undo <序号|任务ID> — 撤销推进，退回规划中",
     "/pool-new <描述> [临时池|版本池] — 建一条「规划中」任务（默认进临时池）",
+    "/pool-edit <序号> <补充内容> — 把补充内容追加到该任务的 01-需求.md",
     "/pool-temp — 临时池任务清单（带所属任务集）",
     "/pool-version — 版本池任务清单（带所属任务集）",
     "/pool-push / /pool-push <任务ID...> <版本> — 勾选卡片推进到版本（转分析中并自动建群）",
