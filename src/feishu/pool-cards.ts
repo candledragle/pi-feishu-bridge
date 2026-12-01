@@ -89,3 +89,143 @@ export function buildPoolPushCard(tasks: PoolTask[]): object | undefined {
     ],
   };
 }
+
+/** 面板要展示的统计（由调用方从需求池现算，卡片本身不读盘） */
+export type PoolPanelStats = {
+  tempCount: number;
+  versionCount: number;
+  collectionCount: number;
+  /** 还没归集的任务数（引导用户去 /task-move） */
+  looseCount: number;
+};
+
+/** 面板上的按钮动作 */
+export type PoolPanelAction =
+  | { op: "list"; pool: "临时池" | "版本池" }
+  | { op: "push-card" }
+  | { op: "help" }
+  | { op: "new"; pool: "临时池" | "版本池"; desc: string };
+
+/**
+ * 任务池面板卡片：把「记命令名」换成「点按钮」。
+ * 新建任务用 form（飞书表单里输入描述 + 选池），其余是普通按钮。
+ */
+export function buildPoolPanelCard(stats: PoolPanelStats): Record<string, unknown> {
+  const summary = [
+    `临时池 ${stats.tempCount} 条 · 版本池 ${stats.versionCount} 条`,
+    `任务集 ${stats.collectionCount} 个 · 未归集 ${stats.looseCount} 条`,
+  ].join("\n");
+  return {
+    config: { wide_screen_mode: true },
+    header: {
+      template: "blue",
+      title: { tag: "plain_text", content: "任务池面板" },
+    },
+    elements: [
+      { tag: "markdown", content: summary },
+      {
+        tag: "form",
+        name: "pool_new_form",
+        elements: [
+          {
+            tag: "input",
+            name: "desc",
+            placeholder: { tag: "plain_text", content: "新建任务：一句话说明要做什么" },
+            max_length: 200,
+          },
+          {
+            tag: "select_static",
+            name: "pool",
+            placeholder: { tag: "plain_text", content: "进哪个池（默认临时池）" },
+            options: [
+              { text: { tag: "plain_text", content: "临时池" }, value: "临时池" },
+              { text: { tag: "plain_text", content: "版本池" }, value: "版本池" },
+            ],
+          },
+          {
+            tag: "button",
+            name: "pool_new_submit",
+            text: { tag: "plain_text", content: "建任务" },
+            type: "primary",
+            action_type: "form_submit",
+            value: { op: "new" },
+          },
+        ],
+      },
+      {
+        tag: "action",
+        actions: [
+          {
+            tag: "button",
+            text: { tag: "plain_text", content: "看临时池" },
+            type: "default",
+            value: { op: "list", pool: "临时池" },
+          },
+          {
+            tag: "button",
+            text: { tag: "plain_text", content: "看版本池" },
+            type: "default",
+            value: { op: "list", pool: "版本池" },
+          },
+          {
+            tag: "button",
+            text: { tag: "plain_text", content: "推进到版本" },
+            type: "primary",
+            value: { op: "push-card" },
+          },
+          {
+            tag: "button",
+            text: { tag: "plain_text", content: "全部命令" },
+            type: "default",
+            value: { op: "help" },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+/**
+ * 解析面板卡片的回调：
+ * - 普通按钮：`action.value = { op, pool? }`
+ * - 表单提交：`action.formValue = { desc, pool }`，按钮自己的 value 也带 `{ op:"new" }`
+ */
+export function parsePoolPanelActionValue(
+  value: unknown,
+  formValue?: unknown,
+): PoolPanelAction | undefined {
+  const raw = (value ?? {}) as Record<string, unknown>;
+  const op = typeof raw.op === "string" ? raw.op : "";
+  const poolOf = (input: unknown): "临时池" | "版本池" =>
+    input === "版本池" ? "版本池" : "临时池";
+
+  if (op === "new" && formValue && typeof formValue === "object") {
+    const form = formValue as Record<string, unknown>;
+    const desc = typeof form.desc === "string" ? form.desc.trim() : "";
+    if (!desc) return undefined;
+    return { op: "new", pool: poolOf(form.pool), desc: desc.slice(0, 200) };
+  }
+  if (op === "list") return { op: "list", pool: poolOf(raw.pool) };
+  if (op === "push-card") return { op: "push-card" };
+  if (op === "help") return { op: "help" };
+  return undefined;
+}
+
+/** 面板与说明文案共用的命令清单（用户不用背，点「全部命令」就能看到） */
+export function poolHelpText(): string {
+  return [
+    "【任务池：池 → 任务集 → 任务】",
+    "· /pool — 打开按钮面板（新建 / 看池 / 推进 / 说明）",
+    "· /pool-new <描述> — 建一条规划中任务（默认临时池）",
+    "· /pool-temp、/pool-version — 看两个池的清单（每条带序号）",
+    "· /pool-push — 勾选卡片推进到版本；也可 /pool-push 1,3 1.4.0",
+    "· /pool-move <序号|ID> <临时池|版本池> — 换池",
+    "· /pool-undo <序号|ID> — 撤销推进，退回规划中",
+    "· /collection-new <名字> [池]、/collection-list — 任务集",
+    "· /task-move <序号|ID> <任务集> — 归集（集不存在自动建）",
+    "· /collection-move <任务集> <池> — 任务集整体换池",
+    "· /version-list — 版本需求数与状态分布",
+    "· /pool-sync — 从 feedback 多维表格拉新问题入版本池",
+    "序号就是 /pool-temp 列表里每条前面的数字，不用抄长 ID。",
+  ].join("\n");
+}

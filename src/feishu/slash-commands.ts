@@ -67,6 +67,8 @@ export const FEISHU_SLASH_COMMANDS: SlashCommandSpec[] = [
   { command: "req-p3", zh: "P3 级进行中需求清单（仅私聊）", en: "P3 requirements in progress (DM only)" },
   { command: "req-by", zh: "按提出人查进行中需求：/req-by <姓名>（仅私聊）", en: "Requirements by requester: /req-by <name> (DM only)" },
   // --- 任务池（临时池 / 版本池，桥接直接读写 知识库/需求池，仅私聊）---
+  { command: "pool", zh: "任务池按钮面板：新建 / 看池 / 推进 / 全部命令（仅私聊）", en: "Task pool panel: create / list / promote (DM only)" },
+  { command: "pool-undo", zh: "撤销推进：/pool-undo <序号|需求ID> 退回规划中（仅私聊）", en: "Undo promotion: /pool-undo <ref> (DM only)" },
   { command: "pool-new", zh: "新建临时池任务：/pool-new <一句话描述>（仅私聊）", en: "New temp-pool task: /pool-new <desc> (DM only)" },
   { command: "pool-temp", zh: "临时池任务清单（仅私聊）", en: "Temp-pool task list (DM only)" },
   { command: "pool-version", zh: "版本池任务清单（仅私聊）", en: "Version-pool task list (DM only)" },

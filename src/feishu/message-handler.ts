@@ -23,7 +23,8 @@ import {
   setNeedGroupChat,
   setNeedGroupError,
 } from "./requirement-pool.ts";
-import { buildPoolPushCard } from "./pool-cards.ts";
+import { buildPoolPanelCard, buildPoolPushCard } from "./pool-cards.ts";
+import { readCollections } from "./collections.ts";
 import { applyGroupStageAvatar, avatarCachePath } from "./group-stage.ts";
 import { syncFeedbackToPool } from "./feedback-intake.ts";
 import {
@@ -363,6 +364,25 @@ export class FeishuMessageHandler {
           return true;
         }
         await transport.replyText(msg.messageId, await syncFeedbackToPool(transport, cwd, root));
+        return true;
+      }
+
+      // /pool：发按钮面板。统计现算，卡片本身不读盘
+      if (command.command.kind === "panel") {
+        const root = poolRootOf(cwd);
+        if (!root) {
+          await transport.replyText(msg.messageId, "当前工作区下没有 知识库/需求池，无法打开任务池面板。");
+          return true;
+        }
+        const tasks = readPoolTasks(root);
+        const collections = readCollections(root);
+        const card = buildPoolPanelCard({
+          tempCount: tasks.filter((t) => t.pool === "临时池").length,
+          versionCount: tasks.filter((t) => t.pool === "版本池").length,
+          collectionCount: collections.length,
+          looseCount: tasks.filter((t) => !t.collection).length,
+        });
+        await transport.createCard(msg.chatId, card);
         return true;
       }
 

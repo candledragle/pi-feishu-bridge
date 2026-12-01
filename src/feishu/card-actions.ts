@@ -19,8 +19,16 @@ import { debugLog } from "./debug.ts";
 import { loadConfig } from "./config.ts";
 import { setRuntimeConfig } from "./runtime-config.ts";
 import { isScheduleActionValue } from "./schedule-cards.ts";
-import { parsePoolPushActionValue } from "./pool-cards.ts";
 import {
+  buildPoolPanelCard,
+  buildPoolPushCard,
+  parsePoolPanelActionValue,
+  parsePoolPushActionValue,
+  poolHelpText,
+} from "./pool-cards.ts";
+import { formatPoolList, readPoolTasks } from "./requirement-pool.ts";
+import {
+  createPlannedTask,
   findNeedBrief,
   poolRootOf,
   promoteToVersion,
@@ -36,6 +44,7 @@ import {
   sendGroupAnnouncement,
 } from "./group-provision.ts";
 import { parseStopTaskActionValue } from "./reply-card.ts";
+import { resolveUserName } from "./user-name.ts";
 import type { ConversationRuntime } from "./runtime.ts";
 import type { FeishuScheduleService } from "./schedule-service.ts";
 import type { FeishuTransport } from "./transport.ts";
@@ -61,6 +70,50 @@ export function createCardActionHandler(
         });
         return;
       }
+    }
+
+    // 任务池面板（/pool）：新建任务 / 看池 / 打开推进卡片 / 命令说明
+    const panelAction = parsePoolPanelActionValue(action.value, action.formValue);
+    if (panelAction) {
+      if (!transport) return;
+      const root = poolRootOf(process.cwd());
+      if (!root) {
+        await transport.sendText(action.chatId, "当前工作区下没有 知识库/需求池，无法操作任务池。");
+        return;
+      }
+      if (panelAction.op === "list") {
+        await transport.sendText(action.chatId, formatPoolList(panelAction.pool, readPoolTasks(root, panelAction.pool)));
+        return;
+      }
+      if (panelAction.op === "help") {
+        await transport.sendText(action.chatId, poolHelpText());
+        return;
+      }
+      if (panelAction.op === "push-card") {
+        const card = buildPoolPushCard(readPoolTasks(root));
+        if (!card) {
+          await transport.sendText(action.chatId, "规划中没有可推进的任务。先在面板里建一条。");
+          return;
+        }
+        await transport.createCard(action.chatId, card);
+        return;
+      }
+      // op === "new"：直接建一条规划中任务
+      const created = createPlannedTask(root, {
+        desc: panelAction.desc,
+        pool: panelAction.pool,
+        requester: action.operatorOpenId,
+        requesterName: await resolveUserName(action.operatorOpenId, loadConfig()),
+        now: new Date(),
+      });
+      await transport.sendText(
+        action.chatId,
+        created.ok
+          ? `已加入${panelAction.pool}：${created.id}\n状态：规划中（点「推进到版本」或用 /pool-push 推进）`
+          : `建任务失败：${created.error}`,
+      );
+      debugLog("feishu.pool.panel_new", { ok: created.ok, id: created.id });
+      return;
     }
 
     // 任务池「推进到版本」卡片提交：表单字段在 formValue 里（飞书 form_submit 的形态）

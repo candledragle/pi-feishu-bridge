@@ -58,7 +58,11 @@ export type PoolCommand =
   /** `/task-move <任务ID> <任务集>`：把任务移到任意任务集（集不存在则自动建） */
   | { kind: "task-move"; id: string; collection: string }
   /** `/collection-move <任务集> <池>`：整个任务集换池（其下任务一起换） */
-  | { kind: "collection-move"; collection: string; pool: PoolName };
+  | { kind: "collection-move"; collection: string; pool: PoolName }
+  /** `/pool`：发一张按钮面板（新建 / 看池 / 推进 / 说明），不用记命令名 */
+  | { kind: "panel" }
+  /** `/pool-undo <任务ID|序号>`：把推错的任务退回规划中 */
+  | { kind: "undo"; ref: string };
 
 /** 池子任务记录：只带输出与推进需要的字段 */
 export type PoolTask = {
@@ -73,6 +77,8 @@ export type PoolTask = {
 };
 
 const POOL_COMMAND_NAMES = [
+  "pool",
+  "pool-undo",
   "pool-new",
   "pool-temp",
   "pool-version",
@@ -105,6 +111,13 @@ export function parsePoolCommand(text: string): PoolCommand | undefined {
   if (rest.length > MAX_ARG_LENGTH) return undefined;
 
   switch (name) {
+    case "pool":
+      return rest ? undefined : { kind: "panel" };
+    case "pool-undo": {
+      const tokens = rest.split(" ").filter(Boolean);
+      if (tokens.length !== 1) return undefined;
+      return { kind: "undo", ref: tokens[0] };
+    }
     case "pool-new":
       // `/pool-new` 不带内容时按「缺参数」处理，交给上层提示用法
       return rest ? { kind: "new", pool: "临时池", desc: rest } : undefined;
@@ -332,6 +345,7 @@ export function formatPoolList(pool: PoolName, tasks: PoolTask[]): string {
     const collection = t.collection ? ` · ${t.collection}` : ` · ${UNASSIGNED_COLLECTION}`;
     lines.push(`${i + 1}. ${t.id} · ${t.name}${version}${collection}`);
   });
+  lines.push("可以直接用序号：/task-move 3 <任务集>、/pool-move 3 版本池、/pool-push 1,3 1.4.0");
   return lines.join("\n");
 }
 
@@ -507,6 +521,147 @@ export function moveCollectionToPool(
   return { ok: true, moved };
 }
 
+
+/** 规划中任务的全量清单（与 /pool-temp 展示顺序一致），序号即 list 里的 1、2、3 */
+export function planningTaskList(poolRoot: string): PoolTask[] {
+  return readPoolTasks(poolRoot);
+}
+
+/**
+ * 把「序号」翻译成需求ID：允许用户不抄长 ID，直接写 `3` 或 `1,3`。
+ * 非数字按原样当 ID 用；越界序号进 errors。
+ */
+export function resolveTaskRefs(
+  poolRoot: string,
+  refs: string[],
+): { ids: string[]; errors: string[] } {
+  const list = planningTaskList(poolRoot);
+  const ids: string[] = [];
+  const errors: string[] = [];
+  for (const raw of refs) {
+    const ref = raw.trim().replace(/^#/, "");
+    if (!ref) continue;
+    if (!/^\d+$/.test(ref)) {
+      ids.push(ref);
+      continue;
+    }
+    const index = Number(ref);
+    const hit = list[index - 1];
+    if (!hit) {
+      errors.push(`序号 ${index} 超出范围（当前规划中共 ${list.length} 条）`);
+      continue;
+    }
+    ids.push(hit.id);
+  }
+  return { ids, errors };
+}
+
+/** 在规划中/分析中/开发中/测试中/待发布里找任务目录（不存在返回 undefined） */
+export function findTaskAnywhere(
+  poolRoot: string,
+  id: string,
+): { dir: string; stage: string } | undefined {
+  for (const stage of [PLANNING_STAGE_DIR, "分析中", "开发中", "测试中", "待发布"]) {
+    const dir = join(poolRoot, stage, id);
+    if (existsSync(join(dir, "manifest.json"))) return { dir, stage };
+  }
+  return undefined;
+}
+
+/**
+ * 取「已推进任务」清单（分析中 → 待发布，阶段内按创建时间倒序）。
+ * `/pool-undo <序号>` 的序号按这份清单算：要撤销的任务一定已经离开规划中，
+ * 用规划中的序号定位不到它（2026-12-01 实测踩到）。
+ */
+export function promotedTaskList(poolRoot: string): PoolTask[] {
+  const out: PoolTask[] = [];
+  for (const stage of REQUIREMENT_STATUS_DIRS) {
+    const stageDir = join(poolRoot, stage);
+    let names: string[] = [];
+    try {
+      names = readdirSync(stageDir, { withFileTypes: true })
+        .filter((e) => e.isDirectory() && !e.name.startsWith("."))
+        .map((e) => e.name);
+    } catch {
+      continue;
+    }
+    const stageTasks: PoolTask[] = [];
+    for (const entry of names) {
+      const dir = join(stageDir, entry);
+      const data = readManifest(dir);
+      if (!data) continue;
+      stageTasks.push({
+        id: typeof data.id === "string" && data.id ? data.id : entry,
+        name: typeof data.name === "string" && data.name ? data.name : entry,
+        pool: typeof data.pool === "string" && data.pool ? data.pool : UNASSIGNED_POOL,
+        collection: typeof data.collection === "string" ? data.collection : "",
+        version: typeof data.version === "string" ? data.version : "",
+        createdAt: typeof data.created_at === "string" ? data.created_at : "",
+        dir,
+      });
+    }
+    stageTasks.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    out.push(...stageTasks);
+  }
+  return out;
+}
+
+/** 把 `/pool-undo` 的引用翻成需求ID：数字按「已推进任务清单」序号，其余按 ID 原样 */
+export function resolvePromotedRef(
+  poolRoot: string,
+  ref: string,
+): { id?: string; error?: string } {
+  const raw = ref.trim().replace(/^#/, "");
+  if (!raw) return { error: "缺少任务ID或序号" };
+  if (!/^\d+$/.test(raw)) return { id: raw };
+  const list = promotedTaskList(poolRoot);
+  const hit = list[Number(raw) - 1];
+  if (!hit) {
+    return { error: `序号 ${raw} 超出范围（当前已推进任务共 ${list.length} 条）` };
+  }
+  return { id: hit.id };
+}
+
+/**
+ * 撤销推进：把任务从后面阶段搬回规划中，清掉版本/计划时间/头像记录。
+ * 群不删（机器人没有解散群权限），只在回复里提示群号，让人手工处理。
+ */
+export function undoTask(
+  poolRoot: string,
+  ref: string,
+  now: Date = new Date(),
+): { ok: boolean; id?: string; fromStage?: string; groupChatId?: string; error?: string } {
+  const resolvedRef = resolvePromotedRef(poolRoot, ref);
+  if (resolvedRef.error) return { ok: false, error: resolvedRef.error };
+  const id = resolvedRef.id as string;
+  const found = findTaskAnywhere(poolRoot, id);
+  if (!found) return { ok: false, error: `任何阶段都找不到任务 ${id}` };
+  if (found.stage === PLANNING_STAGE_DIR) {
+    return { ok: false, id, error: `任务 ${id} 本来就在规划中，无需撤销` };
+  }
+  const data = readManifest(found.dir);
+  if (!data) return { ok: false, id, error: `任务 ${id} 的 manifest 不是合法 JSON` };
+  const target = join(poolRoot, PLANNING_STAGE_DIR, id);
+  if (existsSync(target)) {
+    return { ok: false, id, error: `规划中已存在同名任务 ${id}，请先手工处理后重试` };
+  }
+  try {
+    renameSync(found.dir, target);
+  } catch (err) {
+    return { ok: false, id, error: `搬目录失败：${err instanceof Error ? err.message : String(err)}` };
+  }
+  const moved = readManifest(target) ?? data;
+  moved.stage = PLANNING_STAGE_DIR;
+  moved.updated_at = now.toISOString();
+  delete moved.version;
+  delete moved.plan_at;
+  delete moved.avatar_stage;
+  const groupChatId = typeof moved.group_chat_id === "string" ? moved.group_chat_id : "";
+  writeFileAtomic(join(target, "manifest.json"), `${JSON.stringify(moved, null, 2)}\n`);
+  debugLog("feishu.pool.undone", { id, from: found.stage, groupChatId });
+  return { ok: true, id, fromStage: found.stage, groupChatId };
+}
+
 export function runPoolCommand(
   cwd: string,
   command: PoolCommand,
@@ -530,12 +685,17 @@ export function runPoolCommand(
     case "list":
       return formatPoolList(command.pool, readPoolTasks(pool.root, command.pool));
     case "move": {
-      const moved = moveTaskToPool(pool.root, command.id, command.pool);
+      const resolved = resolveTaskRefs(pool.root, [command.id]);
+      if (resolved.errors.length > 0) return resolved.errors[0];
+      const targetId = resolved.ids[0] ?? command.id;
+      const moved = moveTaskToPool(pool.root, targetId, command.pool);
       if (!moved.ok) return moved.error;
-      return `已把 ${command.id} 移到${command.pool}。`;
+      return `已把 ${targetId} 移到${command.pool}。`;
     }
     case "push": {
-      const result = promoteToVersion(pool.root, command.ids, command.version, new Date());
+      const resolved = resolveTaskRefs(pool.root, command.ids);
+      const result = promoteToVersion(pool.root, resolved.ids, command.version, new Date());
+      for (const error of resolved.errors) result.failed.push({ id: "序号", error });
       const lines: string[] = [];
       if (result.promoted.length > 0) {
         lines.push(`已推进到 ${command.version}（状态：分析中）：${result.promoted.join("、")}`);
@@ -556,16 +716,30 @@ export function runPoolCommand(
     case "collection-list":
       return formatCollectionList(pool.root, readPoolTasks(pool.root));
     case "task-move": {
-      const moved = moveTaskToCollection(pool.root, command.id, command.collection, new Date());
+      const resolved = resolveTaskRefs(pool.root, [command.id]);
+      if (resolved.errors.length > 0) return resolved.errors[0];
+      const targetId = resolved.ids[0] ?? command.id;
+      const moved = moveTaskToCollection(pool.root, targetId, command.collection, new Date());
       if (!moved.ok) return moved.error;
       const extra = moved.createdCollection ? `（顺带新建了任务集「${command.collection}」）` : "";
-      return `已把 ${command.id} 移到任务集「${command.collection}」${extra}。`;
+      return `已把 ${targetId} 移到任务集「${command.collection}」${extra}。`;
     }
     case "collection-move": {
       const moved = moveCollectionToPool(pool.root, command.collection, command.pool, new Date());
       if (!moved.ok) return moved.error;
       return `已把任务集「${command.collection}」移到${command.pool}，其下 ${moved.moved} 个任务一并换池。`;
     }
+    case "undo": {
+      const undone = undoTask(pool.root, command.ref, new Date());
+      if (!undone.ok) return undone.error ?? "撤销失败";
+      const groupNote = undone.groupChatId
+        ? `\n群 ${undone.groupChatId} 还留着（机器人没有解散群权限），需要的话手工解散或在群里说明作废。`
+        : "";
+      return `已把 ${undone.id} 从${undone.fromStage}退回规划中，版本信息已清空。${groupNote}`;
+    }
+    case "panel":
+      // 面板是卡片，由 handler 直接发；这里给纯文本兜底（测试与降级用）
+      return "任务池面板需要卡片，请在私聊发送 /pool。";
     case "card":
     case "sync":
       // 卡片与拉表都是异步的，由 handler 直接处理；这里不该被调用，返回空串让上层兜底

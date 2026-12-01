@@ -1,0 +1,159 @@
+/**
+ * 任务池交互优化用例：按钮面板、列表序号、撤销推进。
+ * 只测纯逻辑与磁盘读写，不联网。
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  createPlannedTask,
+  parsePoolCommand,
+  planningTaskList,
+  promoteToVersion,
+  resolveTaskRefs,
+  runPoolCommand,
+  undoTask,
+} from "../src/feishu/requirement-pool.ts";
+import {
+  buildPoolPanelCard,
+  parsePoolPanelActionValue,
+  poolHelpText,
+} from "../src/feishu/pool-cards.ts";
+
+const roots: string[] = [];
+
+function makePool(): string {
+  const base = mkdtempSync(join(tmpdir(), "pi-panel-"));
+  roots.push(base);
+  const root = join(base, "需求池");
+  for (const stage of ["规划中", "分析中", "开发中", "测试中", "待发布"]) {
+    mkdirSync(join(root, stage), { recursive: true });
+  }
+  return root;
+}
+
+test.after(() => {
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true });
+});
+
+const NOW = new Date("2026-12-02T03:00:00.000Z");
+
+test("TC-POOL-29 /pool 与 /pool-undo 解析", () => {
+  assert.deepEqual(parsePoolCommand("/pool"), { kind: "panel" });
+  assert.deepEqual(parsePoolCommand("/pool-undo 3"), { kind: "undo", ref: "3" });
+  assert.deepEqual(parsePoolCommand("/pool-undo #2"), { kind: "undo", ref: "#2" });
+  assert.deepEqual(parsePoolCommand("/pool-undo R-20261201-登录页"), { kind: "undo", ref: "R-20261201-登录页" });
+  // 带多余参数 / 不带参数都不认
+  assert.equal(parsePoolCommand("/pool 额外"), undefined);
+  assert.equal(parsePoolCommand("/pool-undo"), undefined);
+  assert.equal(parsePoolCommand("pool"), undefined);
+});
+
+test("TC-POOL-30 面板卡片：有新建表单 + 四个按钮", () => {
+  const card = buildPoolPanelCard({ tempCount: 3, versionCount: 5, collectionCount: 2, looseCount: 4 });
+  assert.equal((card.header as any).title.content, "任务池面板");
+  const json = JSON.stringify(card);
+  // 摘要里带四个数字
+  for (const expect of ["临时池 3 条", "版本池 5 条", "任务集 2 个", "未归集 4 条"]) {
+    assert.ok(json.includes(expect), `卡片缺少摘要「${expect}」`);
+  }
+  const elements = card.elements as any[];
+  const form = elements.find((el) => el.tag === "form");
+  assert.ok(form, "缺少新建任务表单");
+  assert.equal(form.name, "pool_new_form");
+  // 输入框长度受飞书约束（≤1000），我们给 200
+  assert.equal(form.elements[0].max_length, 200);
+  const action = elements.find((el) => el.tag === "action");
+  const ops = action.actions.map((btn: any) => btn.value.op);
+  assert.deepEqual(ops, ["list", "list", "push-card", "help"]);
+});
+
+test("TC-POOL-31 面板回调解析：新建 / 看池 / 帮助 / 未知", () => {
+  assert.deepEqual(
+    parsePoolPanelActionValue({ op: "new" }, { desc: "  登录页 卡顿 ", pool: "版本池" }),
+    { op: "new", pool: "版本池", desc: "登录页 卡顿" },
+  );
+  // 描述为空时不认（避免建出「未命名任务」）
+  assert.equal(parsePoolPanelActionValue({ op: "new" }, { desc: "   " }), undefined);
+  // 池缺省落临时池
+  assert.deepEqual(parsePoolPanelActionValue({ op: "new" }, { desc: "X" }), {
+    op: "new",
+    pool: "临时池",
+    desc: "X",
+  });
+  assert.deepEqual(parsePoolPanelActionValue({ op: "list", pool: "版本池" }), { op: "list", pool: "版本池" });
+  assert.deepEqual(parsePoolPanelActionValue({ op: "help" }), { op: "help" });
+  assert.equal(parsePoolPanelActionValue({ op: "不存在" }), undefined);
+  assert.equal(parsePoolPanelActionValue(undefined), undefined);
+});
+
+test("TC-POOL-32 序号解析：数字 / #数字 / 逗号混合 / 越界", () => {
+  const root = makePool();
+  const a = createPlannedTask(root, { desc: "任务A", pool: "临时池", now: NOW });
+  const b = createPlannedTask(root, { desc: "任务B", pool: "版本池", now: NOW });
+  const c = createPlannedTask(root, { desc: "任务C", pool: "临时池", now: NOW });
+  const list = planningTaskList(root);
+  assert.deepEqual(
+    list.map((t) => t.id),
+    [c.id, b.id, a.id], // 按创建时间倒序
+  );
+
+  assert.deepEqual(resolveTaskRefs(root, ["1"]).ids, [c.id]);
+  assert.deepEqual(resolveTaskRefs(root, ["#2"]).ids, [b.id]);
+  assert.deepEqual(resolveTaskRefs(root, ["1", "3"]).ids, [c.id, a.id]);
+  // 非数字按 ID 原样透传
+  assert.deepEqual(resolveTaskRefs(root, ["R-20260101-x"]).ids, ["R-20260101-x"]);
+  const out = resolveTaskRefs(root, ["9"]);
+  assert.equal(out.ids.length, 0);
+  assert.ok(out.errors[0].includes("超出范围"));
+});
+
+test("TC-POOL-33 撤销推进：分析中退回规划中并清版本，重复撤销报错", () => {
+  const root = makePool();
+  const task = createPlannedTask(root, { desc: "推错了", pool: "版本池", now: NOW });
+  const pushed = promoteToVersion(root, [task.id!], "1.4.0", NOW);
+  assert.deepEqual(pushed.promoted, [task.id!]);
+
+  const undone = undoTask(root, task.id!, NOW);
+  assert.equal(undone.ok, true);
+  assert.equal(undone.fromStage, "分析中");
+  const manifest = JSON.parse(readFileSync(join(root, "规划中", task.id!, "manifest.json"), "utf8"));
+  assert.equal(manifest.stage, "规划中");
+  assert.equal(manifest.version, undefined);
+  assert.equal(manifest.avatar_stage, undefined);
+  // 池不变，还留在版本池
+  assert.equal(manifest.pool, "版本池");
+
+  // 再撤一次：本来就在规划中
+  const again = undoTask(root, task.id!, NOW);
+  assert.equal(again.ok, false);
+  assert.ok((again.error ?? "").includes("本来就在规划中"));
+});
+
+test("TC-POOL-34 撤销支持序号，且 runPoolCommand 直接可用", () => {
+  const base = mkdtempSync(join(tmpdir(), "pi-panel-cwd-"));
+  roots.push(base);
+  const root = join(base, "知识库", "需求池");
+  for (const stage of ["规划中", "分析中", "开发中", "测试中", "待发布"]) {
+    mkdirSync(join(root, stage), { recursive: true });
+  }
+  const created = runPoolCommand(base, { kind: "new", pool: "临时池", desc: "按序号撤销" });
+  assert.ok(created.includes("已加入临时池"), created);
+  const pushed = runPoolCommand(base, { kind: "push", ids: ["1"], version: "1.5.0" });
+  assert.ok(pushed.includes("已推进到"), pushed);
+  const text = runPoolCommand(base, { kind: "undo", ref: "1" });
+  assert.ok(text.includes("退回规划中"), text);
+  // 规划中清单里还能看到它
+  const list = runPoolCommand(base, { kind: "list", pool: "临时池" });
+  assert.ok(list.includes("按序号撤销"), list);
+  assert.ok(list.includes("可以直接用序号"), list);
+});
+
+test("TC-POOL-35 命令说明覆盖面板与撤销", () => {
+  const help = poolHelpText();
+  for (const cmd of ["/pool ", "/pool-undo", "/task-move", "/collection-move", "/pool-sync"]) {
+    assert.ok(help.includes(cmd), `说明缺少 ${cmd}`);
+  }
+});
