@@ -12,6 +12,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { writeFileAtomic } from "./atomic.ts";
 import type { ArgFormKind } from "./arg-forms.ts";
 import { debugLog } from "./debug.ts";
+import { clearPoolDraft, readPoolDraft } from "./pool-draft.ts";
 import { closeVersion, ensureVersion, isVersionClosed, readVersions, type VersionRecord } from "./versions.ts";
 import {
   ensureCollection,
@@ -77,7 +78,11 @@ export type PoolCommand =
   /** `/collection-rename <旧集名> <新集名>`：任务集改名（其下任务跟着走） */
   | { kind: "collection-rename"; from: string; to: string }
   /** `/collection-delete <集名> [--force]`：删任务集；有任务时必须 --force（任务转为未归集） */
-  | { kind: "collection-delete"; collection: string; force: boolean };
+  | { kind: "collection-delete"; collection: string; force: boolean }
+  /** `/pool-add [池] [任务集]`：把会话里存下的需求草稿落库成规划中任务 */
+  | { kind: "add"; pool: PoolName; collection: string }
+  /** `/pool-add` 不带参数：先看草稿再选池选集（卡片） */
+  | { kind: "draft-card" };
 
 /** 池子任务记录：只带输出与推进需要的字段 */
 export type PoolTask = {
@@ -110,6 +115,7 @@ const POOL_COMMAND_NAMES = [
   "collection-rename",
   "collection-delete",
   "pool-edit",
+  "pool-add",
 ] as const;
 
 export function isPoolCommandName(name: string): boolean {
@@ -156,6 +162,14 @@ export function parsePoolCommand(text: string): PoolCommand | undefined {
       if (tokens.length === 0) return { kind: "form", form: "pool-edit" };
       if (tokens.length < 2) return undefined;
       return { kind: "edit", id: tokens[0], text: tokens.slice(1).join(" ") };
+    }
+    case "pool-add": {
+      // 不带参数：先看草稿（卡片里选池选集），带上池名则直接落库
+      if (!rest) return { kind: "draft-card" };
+      const tokens = rest.split(" ").filter(Boolean);
+      const pool = (tokens[0] ?? "") as PoolName;
+      if (!POOL_VALUES.includes(pool)) return undefined;
+      return { kind: "add", pool, collection: tokens.slice(1).join(" ") };
     }
     case "pool-temp":
       return rest ? undefined : { kind: "list", pool: "临时池" };
@@ -296,6 +310,8 @@ export function createPlannedTask(
     requester?: string;
     requesterName?: string;
     collection?: string;
+    /** 完整需求正文（来自会话草稿）；给了就写进 01-需求.md 的「需求说明」小节 */
+    doc?: string;
     now: Date;
   },
 ): { ok: boolean; id?: string; dir?: string; error?: string } {
@@ -346,6 +362,9 @@ export function createPlannedTask(
         "",
         input.desc,
         "",
+        ...(input.doc?.trim()
+          ? ["## 2、需求说明", "", input.doc.trim(), ""]
+          : []),
       ].join("\n"),
     );
   } catch (err) {
@@ -976,6 +995,29 @@ export function runPoolCommand(
       if (!moved.ok) return moved.error;
       return `已把任务集「${command.collection}」移到${command.pool}，其下 ${moved.moved} 个任务一并换池。`;
     }
+    case "add": {
+      const draft = readPoolDraft(cwd);
+      if (!draft) {
+        return "还没有需求草稿。先在会话里把需求聊成形，我存好草稿后再发 /pool-add。";
+      }
+      const created = createPlannedTask(pool.root, {
+        desc: draft.desc,
+        doc: draft.doc,
+        pool: command.pool,
+        collection: command.collection || draft.collection || "",
+        requester: requesterOpenId,
+        requesterName: requester,
+        now: new Date(),
+      });
+      if (!created.ok) return created.error ?? "入池失败";
+      // 落库成功立刻删草稿，避免下次 /pool-add 重复入池
+      clearPoolDraft(cwd);
+      const collectionNote = command.collection ? `，任务集「${command.collection}」` : "";
+      return `已按草稿入${command.pool}${collectionNote}：${created.id}\n状态：规划中（/pool-push <序号> <版本号> 推进到版本）`;
+    }
+    case "draft-card":
+      // 卡片由 handler 直接发；纯文本兜底
+      return "看草稿并入池需要卡片，发送 /pool-add 即可。";
     case "edit": {
       const edited = appendNeedNote(pool.root, command.id, command.text, new Date());
       if (!edited.ok) return edited.error ?? "补充失败";

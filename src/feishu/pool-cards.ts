@@ -221,14 +221,90 @@ export function parsePoolPanelActionValue(
   return undefined;
 }
 
+/** 入池卡片提交后的动作：池 + 任务集 */
+export type DraftIntakeAction = { pool: "临时池" | "版本池"; collection: string };
+
+/**
+ * 生成「草稿入池」卡片：把 agent 存下的草稿展示出来，让用户选池与任务集。
+ * 为什么不直接入池：聊到一半的东西不该变成正式任务，得用户点头才落库。
+ */
+export function buildDraftIntakeCard(
+  draft: { title: string; desc: string; doc?: string; pool?: string },
+  stale: boolean,
+  createdAt: string,
+): Record<string, unknown> {
+  const body: string[] = [`**草稿：**${draft.title}`, "", `**描述：**${draft.desc}`];
+  if (draft.doc) {
+    const flat = draft.doc.replace(/\s+/g, " ");
+    body.push("", `**正文：**${flat.slice(0, 200)}${flat.length > 200 ? "…" : ""}`);
+  } else {
+    body.push("", "**正文：**（无，只有一句话描述；可先发 /pool-edit 补）");
+  }
+  if (stale) {
+    body.push("", `> ⚠️ 这份草稿创建于 ${createdAt.slice(0, 10)}，可能已过时，落库前先看一眼。`);
+  }
+  const defaultPool = draft.pool === "版本池" ? "版本池" : "临时池";
+  return {
+    config: { wide_screen_mode: true },
+    header: {
+      template: "turquoise",
+      title: { tag: "plain_text", content: "把需求草稿加入任务池" },
+    },
+    elements: [
+      { tag: "markdown", content: body.join("\n") },
+      {
+        tag: "form",
+        name: "draft_form",
+        elements: [
+          {
+            tag: "select_static",
+            name: "pool",
+            // v1 卡片没有 defaultValue，默认值靠 placeholder 表达；未选时按临时池算
+            placeholder: { tag: "plain_text", content: `进哪个池（默认${defaultPool}）` },
+            options: [
+              { text: { tag: "plain_text", content: "临时池" }, value: "临时池" },
+              { text: { tag: "plain_text", content: "版本池" }, value: "版本池" },
+            ],
+          },
+          {
+            tag: "input",
+            name: "collection",
+            placeholder: { tag: "plain_text", content: "任务集（可留空，不存在会自动建）" },
+            max_length: 30,
+          },
+          {
+            tag: "button",
+            name: "draft_submit",
+            text: { tag: "plain_text", content: "确认入池" },
+            type: "primary",
+            action_type: "form_submit",
+            value: { op: "draft-add" },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+/** 解析入池卡片回调；下拉未动时按临时池算，任务集可空 */
+export function parseDraftIntakeValue(value: unknown, formValue?: unknown): DraftIntakeAction | undefined {
+  const raw = (value ?? {}) as Record<string, unknown>;
+  if (raw.op !== "draft-add") return undefined;
+  const form = formValue && typeof formValue === "object" ? (formValue as Record<string, unknown>) : {};
+  const pool = form.pool === "版本池" ? "版本池" : "临时池";
+  const collection = typeof form.collection === "string" ? form.collection.trim().slice(0, 30) : "";
+  return { pool, collection };
+}
+
 /** 面板与说明文案共用的命令清单（用户不用背，点「全部命令」就能看到） */
 export function poolHelpText(): string {
   return [
     "【任务池：池 → 任务集 → 任务】",
     "· /pool — 打开按钮面板（新建 / 看池 / 推进 / 说明）",
+    "· /pool-add — 把会话里聊出来的需求草稿入池（推荐：先看草稿再选池选集）",
     "· /pool-new <描述> [临时池|版本池] — 建一条规划中任务（默认临时池）",
     "· /pool-edit <序号> <补充内容> — 把补充内容追加到该任务的 01-需求.md",
-"· 任何命令不带参数直接发（如 /pool-move）→ 会回一张参数卡片，选完点「执行」",
+    "· 任何命令不带参数直接发（如 /pool-move）→ 会回一张参数卡片，选完点「执行」",
     "· /pool-temp、/pool-version — 看两个池的清单（每条带序号）",
     "· /pool-push — 勾选卡片推进到版本；也可 /pool-push 1,3 1.4.0",
     "· /pool-move <序号|ID> <临时池|版本池> — 换池",

@@ -25,7 +25,8 @@ import {
   setNeedGroupError,
   promotedTaskList,
 } from "./requirement-pool.ts";
-import { buildPoolPanelCard, buildPoolPushCard } from "./pool-cards.ts";
+import { buildPoolPanelCard, buildPoolPushCard, buildDraftIntakeCard } from "./pool-cards.ts";
+import { isDraftStale, readPoolDraft } from "./pool-draft.ts";
 import { readCollections } from "./collections.ts";
 import { readVersions } from "./versions.ts";
 import { buildArgFormCard } from "./arg-forms.ts";
@@ -389,6 +390,20 @@ export class FeishuMessageHandler {
           return true;
         }
         await transport.createCard(msg.chatId, card);
+        return true;
+      }
+
+      // /pool-add（不带参数）：把会话里存的草稿发成卡片，让用户选池选集再落库
+      if (command.command.kind === "draft-card") {
+        const draft = readPoolDraft(cwd);
+        if (!draft) {
+          await transport.replyText(
+            msg.messageId,
+            "还没有需求草稿。先在会话里把需求聊成形，我存好草稿后再发 /pool-add。",
+          );
+          return true;
+        }
+        await transport.createCard(msg.chatId, buildDraftIntakeCard(draft, isDraftStale(draft), draft.createdAt));
         return true;
       }
 

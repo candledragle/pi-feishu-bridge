@@ -71,6 +71,7 @@ export const FEISHU_SLASH_COMMANDS: SlashCommandSpec[] = [
   { command: "pool-undo", zh: "撤销推进：/pool-undo <序号|需求ID> 退回规划中", en: "Undo promotion: /pool-undo <ref>" },
   { command: "pool-new", zh: "新建任务：/pool-new <描述> [临时池|版本池]", en: "New task: /pool-new <desc> [pool]" },
   { command: "pool-edit", zh: "补充需求说明：/pool-edit <序号> <补充内容>（追加到 01-需求.md）", en: "Append requirement notes: /pool-edit <ref> <text>" },
+  { command: "pool-add", zh: "把对话里聊出来的需求草稿入池（选池选集后落库）", en: "Add the staged requirement draft into the pool" },
   { command: "pool-temp", zh: "临时池任务清单", en: "Temp-pool task list" },
   { command: "pool-version", zh: "版本池任务清单", en: "Version-pool task list" },
   { command: "pool-push", zh: "推进到版本：/pool-push <需求ID...> <版本号>", en: "Promote tasks: /pool-push <ids...> <version>" },

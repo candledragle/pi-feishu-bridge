@@ -20,8 +20,10 @@ import { loadConfig } from "./config.ts";
 import { setRuntimeConfig } from "./runtime-config.ts";
 import { isScheduleActionValue } from "./schedule-cards.ts";
 import {
+  buildDraftIntakeCard,
   buildPoolPanelCard,
   buildPoolPushCard,
+  parseDraftIntakeValue,
   parsePoolPanelActionValue,
   parsePoolPushActionValue,
   poolHelpText,
@@ -76,6 +78,24 @@ export function createCardActionHandler(
       // 表单里也能触发「推进」这类需要建群的命令时，这里只回文本，群由 /pool-push 卡片那条路径创建
       await transport.sendText(action.chatId, reply);
       debugLog("feishu.pool.arg_form", { form: argFormValue.form, command: commandText });
+      return;
+    }
+
+    // 草稿入池卡片（/pool-add）：读草稿 → 建任务 → 删草稿，全部复用 runPoolCommand 的 add 分支
+    const draftValue = action.value as { op?: string } | undefined;
+    if (draftValue?.op === "draft-add") {
+      if (!transport) return;
+      const draftAction = parseDraftIntakeValue(action.value, action.formValue);
+      if (!draftAction) return;
+      const requesterName = await resolveUserName(action.operatorOpenId ?? "", loadConfig());
+      const reply = runPoolCommand(
+        process.cwd(),
+        { kind: "add", pool: draftAction.pool, collection: draftAction.collection },
+        requesterName,
+        action.operatorOpenId,
+      );
+      await transport.sendText(action.chatId, reply);
+      debugLog("feishu.pool.draft_added", { pool: draftAction.pool, collection: draftAction.collection });
       return;
     }
 

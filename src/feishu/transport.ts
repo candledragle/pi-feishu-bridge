@@ -13,6 +13,7 @@ import { sendLocalImage } from "./image-send.ts";
 import { readFileSync } from "node:fs";
 import { syncGroupStageAvatars } from "./group-stage.ts";
 import { syncStageAnnouncements } from "./stage-announcement.ts";
+import { pruneExpiredDraft } from "./pool-draft.ts";
 import { autoSyncSlashCommands } from "./slash-commands.ts";
 
 const TEXT_CHUNK_MAX_BYTES = 120 * 1024;
@@ -199,6 +200,14 @@ export class FeishuTransport {
           error: error instanceof Error ? error.message : String(error),
         });
       });
+      // 需求草稿的过期清理：单文件、覆盖写，但放着不管会一直躺在 .pi/feishu 里误导人
+      try {
+        pruneExpiredDraft(process.cwd());
+      } catch (error) {
+        debugLog("feishu.pool_draft.prune_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     };
     const firstTick = setTimeout(tick, 60_000);
     firstTick.unref?.();

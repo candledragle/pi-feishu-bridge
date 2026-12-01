@@ -1,0 +1,182 @@
+/**
+ * TC-POOL-50~54：需求草稿 → `/pool-add` 入池这条链路。
+ *
+ * 重点覆盖用户明确担心的两类问题：
+ * 1. 草稿会不会变成垃圾 —— 落库即删、超 7 天自动清；
+ * 2. 会不会重复入池 —— 草稿单文件、入池后同一份不会再被读到。
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  DRAFT_STALE_HOURS,
+  clearPoolDraft,
+  isDraftStale,
+  poolDraftPath,
+  pruneExpiredDraft,
+  readPoolDraft,
+  writePoolDraft,
+} from "../src/feishu/pool-draft.ts";
+import { parsePoolCommand, readPoolTasks, runPoolCommand } from "../src/feishu/requirement-pool.ts";
+import { buildDraftIntakeCard, parseDraftIntakeValue } from "../src/feishu/pool-cards.ts";
+
+/** 造一个只含 `知识库/需求池` 的工作区 */
+function makeWorkspace(): string {
+  const root = mkdtempSync(join(tmpdir(), "pi-pooldraft-"));
+  for (const stage of ["规划中", "分析中"]) {
+    mkdirSync(join(root, "知识库", "需求池", stage), { recursive: true });
+  }
+  return root;
+}
+
+test("TC-POOL-50 草稿写入与读回：单文件覆盖写、空描述拒绝", () => {
+  const cwd = makeWorkspace();
+  try {
+    const first = writePoolDraft(cwd, { desc: "第一版需求", doc: "## 背景\n原文" });
+    if (!first.ok) throw new Error(first.error);
+    assert.match(readFileSync(poolDraftPath(cwd), "utf8"), /第一版需求/);
+
+    // 再写一次：同一文件被覆盖，不会出现第二份草稿
+    const second = writePoolDraft(cwd, { desc: "第二版需求", pool: "版本池" });
+    if (!second.ok) throw new Error(second.error);
+    const draft = readPoolDraft(cwd);
+    assert.equal(draft?.desc, "第二版需求");
+    assert.equal(draft?.pool, "版本池");
+    assert.equal(draft?.doc, undefined);
+
+    // 空描述直接拒绝，不写坏文件
+    const bad = writePoolDraft(cwd, { desc: "   " });
+    assert.equal(bad.ok, false);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("TC-POOL-51 过时与过期：超 24h 标过时、超 7 天自动清", () => {
+  const cwd = makeWorkspace();
+  try {
+    const old = new Date(Date.now() - (DRAFT_STALE_HOURS + 1) * 3600 * 1000);
+    writePoolDraft(cwd, { desc: "旧草稿", createdAt: old.toISOString() });
+    const draft = readPoolDraft(cwd);
+    assert.ok(draft);
+    assert.equal(isDraftStale(draft), true);
+    // 只是过时，还没到 7 天：不该被删
+    assert.equal(pruneExpiredDraft(cwd), false);
+    assert.ok(existsSync(poolDraftPath(cwd)));
+
+    // 8 天前：自动清理
+    const expired = new Date(Date.now() - 8 * 24 * 3600 * 1000);
+    writePoolDraft(cwd, { desc: "过期草稿", createdAt: expired.toISOString() });
+    assert.equal(pruneExpiredDraft(cwd), true);
+    assert.equal(existsSync(poolDraftPath(cwd)), false);
+    assert.equal(readPoolDraft(cwd), undefined);
+
+    // 新草稿：不过时
+    writePoolDraft(cwd, { desc: "新草稿" });
+    const fresh = readPoolDraft(cwd);
+    assert.ok(fresh);
+    assert.equal(isDraftStale(fresh), false);
+    clearPoolDraft(cwd);
+    assert.equal(readPoolDraft(cwd), undefined);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("TC-POOL-52 坏 JSON 不抛异常：当作没有草稿，且不删文件（便于人工排查）", () => {
+  const cwd = makeWorkspace();
+  try {
+    const file = poolDraftPath(cwd);
+    mkdirSync(join(cwd, ".pi", "feishu"), { recursive: true });
+    writeFileSync(file, "{ 这不是 JSON", "utf8");
+    assert.equal(readPoolDraft(cwd), undefined);
+    assert.ok(existsSync(file));
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("TC-POOL-53 /pool-add 解析：不带参数发卡片、带池名+任务集直接入池", () => {
+  assert.deepEqual(parsePoolCommand("/pool-add"), { kind: "draft-card" });
+  assert.deepEqual(parsePoolCommand("/pool-add 版本池"), { kind: "add", pool: "版本池", collection: "" });
+  assert.deepEqual(parsePoolCommand("/pool-add 临时池 线上问题"), {
+    kind: "add",
+    pool: "临时池",
+    collection: "线上问题",
+  });
+  // 池名写错：不认（否则会把「谢谢」这种词当池名）
+  assert.equal(parsePoolCommand("/pool-add 谢谢"), undefined);
+  // 没有前导斜杠不算命令
+  assert.equal(parsePoolCommand("pool-add"), undefined);
+});
+
+test("TC-POOL-54 入池：建任务写正文、草稿随即删除、再发一次提示没有草稿", () => {
+  const cwd = makeWorkspace();
+  try {
+    writePoolDraft(cwd, {
+      desc: "任务池支持草稿入池",
+      doc: "## 背景\n用户想聊完直接入池\n\n## 验收\n发 /pool-add 能落库",
+      title: "草稿入池",
+    });
+    const reply = runPoolCommand(cwd, { kind: "add", pool: "临时池", collection: "线上问题" }, "黄智样");
+    assert.match(reply, /已按草稿入临时池/);
+
+    // readPoolTasks 收的是「需求池根」，不是工作区根
+    const poolRoot = join(cwd, "知识库", "需求池");
+    const tasks = readPoolTasks(poolRoot);
+    assert.equal(tasks.length, 1);
+    assert.equal(tasks[0].collection, "线上问题");
+    const doc = readFileSync(join(tasks[0].dir, "01-需求.md"), "utf8");
+    assert.match(doc, /## 1、需求原文/);
+    assert.match(doc, /任务池支持草稿入池/);
+    assert.match(doc, /## 2、需求说明/);
+    assert.match(doc, /发 \/pool-add 能落库/);
+
+    // 落库即删：同一份草稿不会被入池两次
+    assert.equal(readPoolDraft(cwd), undefined);
+    const again = runPoolCommand(cwd, { kind: "add", pool: "临时池", collection: "" }, "黄智样");
+    assert.match(again, /还没有需求草稿/);
+    assert.equal(readPoolTasks(poolRoot).length, 1);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("TC-POOL-55 入池卡片：结构带池下拉 / 任务集输入框 / 确认按钮，回调解析默认临时池", () => {
+  const card = buildDraftIntakeCard(
+    { title: "草稿入池", desc: "任务池支持草稿入池", doc: "背景说明", pool: "版本池" },
+    false,
+    "2026-12-01T00:00:00.000Z",
+  ) as any;
+  const form = card.elements.find((e: any) => e.tag === "form");
+  assert.equal(form.name, "draft_form");
+  const select = form.elements.find((e: any) => e.tag === "select_static");
+  assert.equal(select.name, "pool");
+  assert.deepEqual(select.options.map((o: any) => o.value), ["临时池", "版本池"]);
+  const input = form.elements.find((e: any) => e.tag === "input");
+  assert.equal(input.name, "collection");
+  assert.equal(input.max_length, 30);
+  const button = form.elements.find((e: any) => e.tag === "button");
+  assert.equal(button.action_type, "form_submit");
+  assert.equal(button.value.op, "draft-add");
+  // 卡片正文带上草稿内容，用户点之前能看见
+  const markdown = card.elements.find((e: any) => e.tag === "markdown").content as string;
+  assert.match(markdown, /草稿入池/);
+  assert.match(markdown, /背景说明/);
+
+  assert.deepEqual(parseDraftIntakeValue({ op: "draft-add" }, {}), { pool: "临时池", collection: "" });
+  assert.deepEqual(parseDraftIntakeValue({ op: "draft-add" }, { pool: "版本池", collection: "线上问题" }), {
+    pool: "版本池",
+    collection: "线上问题",
+  });
+  // 别的操作不认（比如推进卡片、面板按钮）
+  assert.equal(parseDraftIntakeValue({ op: "push" }, {}), undefined);
+
+  // 过时草稿要在卡片上给出提示，避免用户照着三天前的草稿落库
+  const staleCard = buildDraftIntakeCard({ title: "旧", desc: "旧草稿" }, true, "2026-11-20T00:00:00.000Z") as any;
+  const staleMarkdown = staleCard.elements.find((e: any) => e.tag === "markdown").content as string;
+  assert.match(staleMarkdown, /可能已过时/);
+});
