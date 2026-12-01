@@ -219,13 +219,18 @@ export function parsePoolCommand(text: string): PoolCommand | undefined {
     case "pool-sync":
       return rest ? undefined : { kind: "sync" };
     case "collection-new": {
-      // `/collection-new <名字> [临时池|版本池]`，池缺省为临时池
+      // `/collection-new <名字…> [临时池|版本池]`，池缺省为临时池。
+      // 名字允许带空格：只有「最后一段恰好是池名」时才当池，其余整段都是名字
+      // （2026-12-01 修：原来只取第一段，`/collection-new 线上 问题` 会变成非法命令、静默失败）
       const tokens = rest.split(" ").filter(Boolean);
       if (tokens.length === 0) return { kind: "form", form: "collection-new" };
-      if (tokens.length > 2) return undefined;
-      const pool = (tokens[1] ?? "临时池") as PoolName;
-      if (!POOL_VALUES.includes(pool)) return undefined;
-      return { kind: "collection-new", name: tokens[0], pool };
+      const tail = tokens[tokens.length - 1];
+      if (tail === "临时池" || tail === "版本池") {
+        const name = tokens.slice(0, -1).join(" ");
+        // 只有池名、没名字 → 当缺参数
+        return name ? { kind: "collection-new", name, pool: tail as PoolName } : undefined;
+      }
+      return { kind: "collection-new", name: tokens.join(" "), pool: "临时池" };
     }
     case "collection-list":
       return rest ? undefined : { kind: "collection-list" };
@@ -258,9 +263,17 @@ export function parsePoolCommand(text: string): PoolCommand | undefined {
       return { kind: "version-close", version: tokens[0] };
     }
     case "collection-rename": {
-      // `/collection-rename <旧集名> <新集名>`：最后一段是新名字，前面都算旧集名
+      // `/collection-rename <旧集名> | <新集名>`：推荐用 `|` 分隔，两边都能带空格。
+      // 不写 `|` 时退回旧口径（最后一段是新名），并在解析失败/找不到集时提示用 `|`。
+      if (!rest) return { kind: "form", form: "collection-rename" };
+      if (rest.includes("|")) {
+        const [rawFrom, ...rawTo] = rest.split("|");
+        const from = rawFrom.trim();
+        const to = rawTo.join("|").trim();
+        if (!from || !to) return undefined;
+        return { kind: "collection-rename", from, to };
+      }
       const tokens = rest.split(" ").filter(Boolean);
-      if (tokens.length === 0) return { kind: "form", form: "collection-rename" };
       if (tokens.length < 2) return undefined;
       return {
         kind: "collection-rename",
@@ -458,18 +471,38 @@ export function moveTaskToPool(
   poolRoot: string,
   id: string,
   pool: PoolName,
-): { ok: boolean; id?: string; error?: string } {
-  const dir = join(poolRoot, PLANNING_STAGE_DIR, id);
-  if (!existsSync(join(dir, "manifest.json"))) {
-    return { ok: false, error: `规划中找不到任务 ${id}` };
+): { ok: boolean; id?: string; note?: string; error?: string } {
+  const dir = findTaskDirAnywhere(poolRoot, id);
+  if (!dir) {
+    return { ok: false, error: `哪个阶段都找不到任务 ${id}（已推进的任务也能换池；要从版本退回池请用 /pool-undo）` };
   }
   const data = readManifest(dir);
   if (!data) return { ok: false, error: `任务 ${id} 的 manifest 不是合法 JSON` };
+  const collection = typeof data.collection === "string" ? data.collection.trim() : "";
   data.pool = pool;
-  data.updated_at = new Date().toISOString();
+  const notes: string[] = [];
+
+  // 任务集归属一致性：集属于另一个池时，任务换池后会出现「任务在版本池、集算在临时池」。
+  // 规则：集下只有它自己 → 集跟着换池；集下还有别的任务 → 它退出该集（不把别人一起带走）
+  if (collection) {
+    const record = findCollection(poolRoot, collection);
+    if (record && record.pool !== pool) {
+      const siblings = allStageTasks(poolRoot).filter(
+        (task) => task.collection === collection && task.dir !== dir,
+      );
+      if (siblings.length === 0) {
+        const movedCollection = moveCollectionToPool(poolRoot, collection, pool, new Date());
+        if (movedCollection.ok) notes.push(`任务集「${collection}」原来在${record.pool}，已一起换到${pool}`);
+      } else {
+        data.collection = "";
+        notes.push(`任务集「${collection}」属于${record.pool}且还有 ${siblings.length} 个任务，已把这条移出该集，需要的话用 /task-move 重新归集`);
+      }
+    }
+  }
+
   writeFileAtomic(join(dir, "manifest.json"), `${JSON.stringify(data, null, 2)}\n`);
-  debugLog("feishu.pool.moved", { id, pool });
-  return { ok: true, id };
+  debugLog("feishu.pool.moved", { id, pool, collection: data.collection });
+  return { ok: true, id, note: notes.join("；") };
 }
 
 /**
@@ -627,14 +660,17 @@ export function moveCollectionToPool(
   collection: string,
   pool: PoolName,
   now: Date,
-): { ok: boolean; moved: number; error?: string } {
+): { ok: boolean; moved: number; already?: boolean; error?: string } {
   const name = collection.trim();
   const record = findCollection(poolRoot, name);
   if (!record) return { ok: false, moved: 0, error: `找不到任务集「${name}」` };
+  // 同池移动没有任何变化：直接说清，别回「已移动 N 个任务」（2026-12-01 修）
+  if (record.pool === pool) return { ok: true, moved: 0, already: true };
   const all = readCollections(poolRoot).map((c) => (c.name === name ? { ...c, pool } : c));
   writeCollectionsSafe(poolRoot, all);
   let moved = 0;
-  for (const task of readPoolTasks(poolRoot)) {
+  // 集与池是跨阶段字段，已推进任务也要一起改，否则撤销回来会带着旧池
+  for (const task of allStageTasks(poolRoot)) {
     if (task.collection !== name) continue;
     const file = join(task.dir, "manifest.json");
     const data = readManifest(task.dir);
@@ -662,14 +698,32 @@ export function renameCollection(
   if (newName.length > 30) return { ok: false, moved: 0, error: "任务集名字最长 30 个字符" };
   if (oldName === newName) return { ok: true, moved: 0 };
   const record = findCollection(poolRoot, oldName);
-  if (!record) return { ok: false, moved: 0, error: `找不到任务集「${oldName}」` };
+  // 历史数据里可能有「只在任务上、没进清单」的集：只要任务里有这个名字就允许改名，
+  // 顺手把它登记进清单（否则它永远出现在「未登记的集」里，改不动也删不掉）
+  const usedTasks = allStageTasks(poolRoot).filter((task) => task.collection === oldName);
+  if (!record && usedTasks.length === 0) {
+    return {
+      ok: false,
+      moved: 0,
+      error: `找不到任务集「${oldName}」。写法：/collection-rename <旧集名> | <新集名>（名字带空格时用 | 分隔）`,
+    };
+  }
   if (findCollection(poolRoot, newName)) {
     return { ok: false, moved: 0, error: `任务集「${newName}」已存在，换个名字` };
   }
-  const all = readCollections(poolRoot).map((c) => (c.name === oldName ? { ...c, name: newName } : c));
-  writeCollectionsSafe(poolRoot, all);
+  if (record) {
+    const all = readCollections(poolRoot).map((c) => (c.name === oldName ? { ...c, name: newName } : c));
+    writeCollectionsSafe(poolRoot, all);
+  } else {
+    // 未登记集：按它第一个任务所在的池补登记
+    const poolName = (POOL_VALUES as readonly string[]).includes(usedTasks[0].pool)
+      ? (usedTasks[0].pool as PoolName)
+      : "临时池";
+    const registered = ensureCollection(poolRoot, newName, poolName, now);
+    if (!registered.ok) return { ok: false, moved: 0, error: registered.error };
+  }
   let moved = 0;
-  for (const task of readPoolTasks(poolRoot)) {
+  for (const task of allStageTasks(poolRoot)) {
     if (task.collection !== oldName) continue;
     const data = readManifest(task.dir);
     if (!data) continue;
@@ -694,8 +748,11 @@ export function deleteCollection(
 ): { ok: boolean; released: number; error?: string } {
   const name = collection.trim();
   const record = findCollection(poolRoot, name);
-  if (!record) return { ok: false, released: 0, error: `找不到任务集「${name}」` };
-  const tasks = readPoolTasks(poolRoot).filter((task) => task.collection === name);
+  // 未登记的集（只在任务上）同样可删（2026-12-01 修：原来看得见、删不掉）
+  const tasks = allStageTasks(poolRoot).filter((task) => task.collection === name);
+  if (!record && tasks.length === 0) {
+    return { ok: false, released: 0, error: `找不到任务集「${name}」（也没有任务挂在这个名字下）` };
+  }
   if (tasks.length > 0 && !force) {
     return {
       ok: false,
@@ -735,6 +792,24 @@ export function formatAllPoolList(tasks: PoolTask[]): string {
     }
   }
   return lines.join("\n");
+}
+
+/**
+ * 所有阶段的任务（规划中 + 已推进）。
+ * 任务集与池是跨阶段字段：只改规划中的话，已推进任务上会留旧集名/旧池，
+ * 之后撤销回来就会冒出「看不见但存在」的集（2026-12-01 修）。
+ */
+export function allStageTasks(poolRoot: string): PoolTask[] {
+  return [...readPoolTasks(poolRoot), ...promotedTaskList(poolRoot)];
+}
+
+/** 在任意阶段找任务的目录（规划中优先） */
+function findTaskDirAnywhere(poolRoot: string, id: string): string | undefined {
+  for (const stage of [PLANNING_STAGE_DIR, ...REQUIREMENT_STATUS_DIRS]) {
+    const dir = join(poolRoot, stage, id);
+    if (existsSync(join(dir, "manifest.json"))) return dir;
+  }
+  return undefined;
 }
 
 /** 规划中任务的全量清单（与 /pool-temp 展示顺序一致），序号即 list 里的 1、2、3 */
@@ -993,7 +1068,7 @@ export function runPoolCommand(
       const targetId = resolved.ids[0] ?? command.id;
       const moved = moveTaskToPool(pool.root, targetId, command.pool);
       if (!moved.ok) return moved.error;
-      return `已把 ${targetId} 移到${command.pool}。`;
+      return moved.note ? `已把 ${targetId} 移到${command.pool}。${moved.note}。` : `已把 ${targetId} 移到${command.pool}。`;
     }
     case "push": {
       if (isVersionClosed(pool.root, command.version)) {
@@ -1061,6 +1136,7 @@ export function runPoolCommand(
     case "collection-move": {
       const moved = moveCollectionToPool(pool.root, command.collection, command.pool, new Date());
       if (!moved.ok) return moved.error;
+      if (moved.already) return `任务集「${command.collection}」本来就在${command.pool}，没有变化。`;
       return `已把任务集「${command.collection}」移到${command.pool}，其下 ${moved.moved} 个任务一并换池。`;
     }
     case "add": {

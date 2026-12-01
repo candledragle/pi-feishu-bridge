@@ -8,7 +8,7 @@
  * - 任务集本身不建目录：清单存在 `知识库/需求池/任务集.json`，任务靠 manifest 的 `collection` 字段归属。
  *   这样「空任务集」也能存在（只靠 manifest 聚合做不到这一点）。
  */
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { debugLog } from "./debug.ts";
 import { PLANNING_STAGE_DIR, POOL_VALUES, UNASSIGNED_COLLECTION, type PoolName } from "./pool-types.ts";
@@ -58,6 +58,9 @@ export function writeCollectionsSafe(poolRoot: string, items: CollectionRecord[]
   const file = collectionsFile(poolRoot);
   const tmp = `${file}.tmp`;
   try {
+    // 全新工作区里 知识库/需求池 可能还不存在（第一次执行 /collection-new 就是这种场景），
+    // 不补目录会抛 ENOENT，命令直接失败（2026-12-01 实测）
+    mkdirSync(poolRoot, { recursive: true });
     writeFileSync(tmp, `${JSON.stringify(items, null, 2)}\n`, "utf8");
     renameSync(tmp, file);
   } catch (err) {
@@ -131,11 +134,17 @@ export function formatCollectionList(
   for (const name of POOL_VALUES) {
     if (pool && pool !== name) continue;
     const items = all.filter((c) => c.pool === name);
-    if (items.length === 0) continue;
+    // 「未归集」按池分开算：原来放在最后一行合计，容易被误读成单个池的数字；
+    // 一个集都没有、只有零散任务的池也要出现，否则这些任务在列表里彻底看不见
+    const looseOfPool = tasks.filter((t) => !t.collection && t.pool === name).length;
+    if (items.length === 0 && looseOfPool === 0) continue;
     lines.push(`【${name}】`);
     for (const item of items) {
       const count = tasks.filter((t) => t.collection === item.name).length;
       lines.push(`· ${item.name}（${count} 个任务）`);
+    }
+    if (looseOfPool > 0) {
+      lines.push(`· ${UNASSIGNED_COLLECTION}：${looseOfPool} 个任务（用 /task-move <序号|任务ID> <任务集> 归集）`);
     }
   }
   if (extra.size > 0 && !pool) {
@@ -145,8 +154,11 @@ export function formatCollectionList(
       lines.push(`· ${name}（${count} 个任务）`);
     }
   }
-  const loose = tasks.filter((t) => !t.collection).length;
-  if (loose > 0) lines.push(`· ${UNASSIGNED_COLLECTION}：${loose} 个任务（用 /task-move <任务ID> <任务集> 归集）`);
+  // 池名非法的历史任务单独兜一行，别让它们凭空消失
+  const looseOther = tasks.filter(
+    (t) => !t.collection && !(POOL_VALUES as readonly string[]).includes(t.pool),
+  ).length;
+  if (looseOther > 0) lines.push(`· ${UNASSIGNED_COLLECTION}：${looseOther} 个任务（池归属异常）`);
   return lines.join("\n");
 }
 

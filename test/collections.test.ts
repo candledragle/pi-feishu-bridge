@@ -67,8 +67,15 @@ test("TC-POOL-19 四层命令解析：建集/列集/任务归集/集换池", () 
     collection: "1.4.0 灰度",
     pool: "版本池",
   });
-  // 非法池、缺参数、无前导斜杠都不认
-  assert.equal(parsePoolCommand("/collection-new X 不存在池"), undefined);
+  // 集名允许带空格：末尾不是池名时整段都是名字（口径 2026-12-01 统一，见 TC-POOL-85）
+  // 注意：池名写错时会被当成名字的一部分（「X 不存在池」这个集），在 /collection-list 里看得见、可改名
+  assert.deepEqual(parsePoolCommand("/collection-new X 不存在池"), {
+    kind: "collection-new",
+    name: "X 不存在池",
+    pool: "临时池",
+  });
+  // 缺参数、无前导斜杠都不认
+  assert.equal(parsePoolCommand("/collection-move X 不存在池"), undefined);
   assert.equal(parsePoolCommand("/task-move R-1"), undefined);
   assert.equal(parsePoolCommand("/collection-move 1.4.0"), undefined);
   assert.equal(parsePoolCommand("collection-new X"), undefined);
