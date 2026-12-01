@@ -454,8 +454,13 @@ export function readPoolTasks(poolRoot: string, pool?: PoolName): PoolTask[] {
 }
 
 /** 池子清单文案 */
-export function formatPoolList(pool: PoolName, tasks: PoolTask[]): string {
-  if (tasks.length === 0) return `${pool} · 暂无任务。`;
+export function formatPoolList(pool: PoolName, tasks: PoolTask[], poolRoot?: string): string {
+  if (tasks.length === 0) {
+    // 池里没任务时也要把任务集露出来：否则用户建过集却在两个池子里都看不到，
+    // 会以为集没建成功（2026-12-01 实际反馈）。传了 poolRoot 才查，不传保持旧文案不变。
+    const hint = poolRoot ? formatCollectionList(poolRoot, [], pool) : "";
+    return hint ? `${pool} · 暂无任务。\n${hint}` : `${pool} · 暂无任务。`;
+  }
   const lines = [`${pool} · 共 ${tasks.length} 条`];
   tasks.forEach((t, i) => {
     const version = t.version ? ` · ${t.version}` : "";
@@ -1061,7 +1066,7 @@ export function runPoolCommand(
       return `已加入${command.pool}：${created.id}\n状态：规划中（可用 /pool-push <序号> <版本号> 推进到版本，序号见 /pool-list）`;
     }
     case "list":
-      return formatPoolList(command.pool, readPoolTasks(pool.root, command.pool));
+      return formatPoolList(command.pool, readPoolTasks(pool.root, command.pool), pool.root);
     case "move": {
       const resolved = resolveTaskRefs(pool.root, [command.id]);
       if (resolved.errors.length > 0) return resolved.errors[0];

@@ -29,6 +29,7 @@ import {
   poolHelpText,
 } from "./pool-cards.ts";
 import { formatAllPoolList, formatPoolList, readPoolTasks } from "./requirement-pool.ts";
+import { ensureCollection, formatCollectionList } from "./collections.ts";
 import { createPlannedTask, poolRootOf, promoteToVersion } from "./requirement-pool.ts";
 import { provisionGroupsFor } from "./message-handler.ts";
 import { isVersionClosed } from "./versions.ts";
@@ -116,9 +117,31 @@ export function createCardActionHandler(
       if (panelAction.op === "list") {
         // 不带 pool = 两个池一起看（跨池筛选）
         const text = panelAction.pool
-          ? formatPoolList(panelAction.pool, readPoolTasks(root, panelAction.pool))
+          ? formatPoolList(panelAction.pool, readPoolTasks(root, panelAction.pool), root)
           : formatAllPoolList(readPoolTasks(root));
         await transport.sendText(action.chatId, text);
+        return;
+      }
+      if (panelAction.op === "collections") {
+        // 看任务集：池里没任务时也能确认集建过没有（用户反馈「两个池子都看不到任务集」）
+        await transport.sendText(action.chatId, formatCollectionList(root, readPoolTasks(root)));
+        return;
+      }
+      if (panelAction.op === "collection-new") {
+        const created = ensureCollection(root, panelAction.name, panelAction.pool, new Date());
+        await transport.sendText(
+          action.chatId,
+          created.ok
+            ? created.created
+              ? `已建任务集「${panelAction.name.trim()}」（${panelAction.pool}）。归集用 /task-move <序号|任务ID> <任务集>`
+              : `任务集「${panelAction.name.trim()}」已存在（${panelAction.pool}），不用重复建`
+            : `建任务集失败：${created.error}`,
+        );
+        debugLog("feishu.pool.panel_collection_new", {
+          ok: created.ok,
+          created: created.created,
+          pool: panelAction.pool,
+        });
         return;
       }
       if (panelAction.op === "help") {

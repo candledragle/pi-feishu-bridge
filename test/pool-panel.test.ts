@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   createPlannedTask,
+  formatPoolList,
   parsePoolCommand,
   planningTaskList,
   promoteToVersion,
@@ -16,6 +17,7 @@ import {
   runPoolCommand,
   undoTask,
 } from "../src/feishu/requirement-pool.ts";
+import { ensureCollection } from "../src/feishu/collections.ts";
 import {
   buildPoolPanelCard,
   parsePoolPanelActionValue,
@@ -74,8 +76,26 @@ test("TC-POOL-30 面板卡片：有新建表单 + 五个按钮", () => {
   // 输入框长度受飞书约束（≤1000），我们给 200
   assert.equal(form.elements[0].max_length, 200);
   const action = elements.find((el) => el.tag === "action");
-  const ops = action.actions.map((btn: any) => btn.value.op);
-  assert.deepEqual(ops, ["list", "list", "list", "push-card", "help"], "第三个 list 是「看全部任务」（不带 pool）");
+  assert.ok(action, "缺少按钮行");
+  // 按钮分两行摆（一行 5 个在窄屏会挤）；合并后按顺序校
+  const allButtons = elements
+    .filter((el) => el.tag === "action")
+    .flatMap((el: any) => el.actions);
+  const ops = allButtons.map((btn: any) => btn.value.op);
+  assert.deepEqual(
+    ops,
+    ["list", "list", "list", "collections", "push-card", "help"],
+    "第三个 list 是「看全部任务」（不带 pool），collections 是任务集按钮",
+  );
+  // 建任务集是独立 form，字段名与建任务那个 form 错开，否则 formValue 按 name 合并会串味
+  const colForm = elements.find((el) => el.name === "pool_collection_form");
+  assert.ok(colForm, "缺少建任务集表单");
+  const colInput = (colForm as any).elements.find((el: any) => el.tag === "input");
+  assert.equal(colInput.name, "collection_name");
+  assert.equal(colInput.max_length, 30, "集名上限与 ensureCollection 保持一致（30 字）");
+  const colSelect = (colForm as any).elements.find((el: any) => el.tag === "select_static");
+  assert.equal(colSelect.name, "collection_pool", "池字段必须与建任务的 pool 分开命名");
+  assert.equal((colForm as any).elements.at(-1).value.op, "collection-new");
 });
 
 test("TC-POOL-31 面板回调解析：新建 / 看池 / 帮助 / 未知", () => {
@@ -164,4 +184,45 @@ test("TC-POOL-35 命令说明覆盖面板与撤销", () => {
   for (const cmd of ["/pool ", "/pool-undo", "/task-move", "/collection-move", "/pool-sync"]) {
     assert.ok(help.includes(cmd), `说明缺少 ${cmd}`);
   }
+});
+
+test("TC-POOL-36 面板回调解析：看任务集 / 建任务集（含空名）", () => {
+  // 「看任务集」不带参数
+  assert.deepEqual(parsePoolPanelActionValue({ op: "collections" }), { op: "collections" });
+  // 建任务集：集名去空白、池缺省落临时池
+  assert.deepEqual(
+    parsePoolPanelActionValue(
+      { op: "collection-new" },
+      { collection_name: "  测试集 ", collection_pool: "版本池" },
+    ),
+    { op: "collection-new", pool: "版本池", name: "测试集" },
+  );
+  assert.deepEqual(
+    parsePoolPanelActionValue({ op: "collection-new" }, { collection_name: "测试集" }),
+    { op: "collection-new", pool: "临时池", name: "测试集" },
+  );
+  // 空名字不能返回 undefined（否则点了按钮什么反应都没有），要交给上层报错
+  assert.deepEqual(
+    parsePoolPanelActionValue({ op: "collection-new" }, { collection_name: "   " }),
+    { op: "collection-new", pool: "临时池", name: "" },
+  );
+  // 超长集名按 30 字截断，避免写进 任务集.json 后被 ensureCollection 拒
+  const long = parsePoolPanelActionValue(
+    { op: "collection-new" },
+    { collection_name: "甲".repeat(40) },
+  );
+  assert.equal(long && long.op === "collection-new" ? long.name.length : -1, 30);
+});
+
+test("TC-POOL-37 池里没任务时，清单也要露出任务集", () => {
+  const root = makePool();
+  assert.equal(ensureCollection(root, "测试集", "临时池", NOW).created, true);
+  // 传了 poolRoot：空池也要带出集名，否则「建过集却哪儿都看不到」
+  const text = formatPoolList("临时池", [], root);
+  assert.ok(text.includes("暂无任务"), text);
+  assert.ok(text.includes("测试集"), text);
+  // 不传 poolRoot 保持旧文案，老调用点与老断言不受影响
+  assert.equal(formatPoolList("临时池", []), "临时池 · 暂无任务。");
+  // 另一个池没建集，不跟着刷
+  assert.ok(!formatPoolList("版本池", [], root).includes("测试集"));
 });

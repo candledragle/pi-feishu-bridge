@@ -105,6 +105,10 @@ export type PoolPanelAction =
   | { op: "list"; pool?: "临时池" | "版本池" }
   | { op: "push-card" }
   | { op: "help" }
+  /** 看任务集：池里没任务时也能看见建过哪些集 */
+  | { op: "collections" }
+  /** 建任务集：名字为空时把空串交给上层报错，不要静默丢弃 */
+  | { op: "collection-new"; pool: "临时池" | "版本池"; name: string }
   | { op: "new"; pool: "临时池" | "版本池"; desc: string };
 
 /**
@@ -174,6 +178,18 @@ export function buildPoolPanelCard(stats: PoolPanelStats): Record<string, unknow
             type: "default",
             value: { op: "list" },
           },
+        ],
+      },
+      {
+        // 任务集单独一行：一行放 5 个按钮在窄屏会挤成一团
+        tag: "action",
+        actions: [
+          {
+            tag: "button",
+            text: { tag: "plain_text", content: "看任务集" },
+            type: "default",
+            value: { op: "collections" },
+          },
           {
             tag: "button",
             text: { tag: "plain_text", content: "推进到版本" },
@@ -185,6 +201,37 @@ export function buildPoolPanelCard(stats: PoolPanelStats): Record<string, unknow
             text: { tag: "plain_text", content: "全部命令" },
             type: "default",
             value: { op: "help" },
+          },
+        ],
+      },
+      {
+        // 建任务集用独立 form，字段名与建任务那个 form 完全错开（pool/desc vs collection_pool/collection_name），
+        // 因为飞书的 formValue 是把整张卡所有 form 字段按 name 合并后一起回传的，重名会串味。
+        tag: "form",
+        name: "pool_collection_form",
+        elements: [
+          {
+            tag: "input",
+            name: "collection_name",
+            placeholder: { tag: "plain_text", content: "新建任务集：集名（≤30 字）" },
+            max_length: 30,
+          },
+          {
+            tag: "select_static",
+            name: "collection_pool",
+            placeholder: { tag: "plain_text", content: "挂在哪个池（默认临时池）" },
+            options: [
+              { text: { tag: "plain_text", content: "临时池" }, value: "临时池" },
+              { text: { tag: "plain_text", content: "版本池" }, value: "版本池" },
+            ],
+          },
+          {
+            tag: "button",
+            name: "collection_new_submit",
+            text: { tag: "plain_text", content: "建任务集" },
+            type: "default",
+            action_type: "form_submit",
+            value: { op: "collection-new" },
           },
         ],
       },
@@ -215,6 +262,14 @@ export function parsePoolPanelActionValue(
   if (op === "list") {
     // 不带 pool = 看两个池（跨池筛选）；带了就只看那一个
     return raw.pool === undefined ? { op: "list" } : { op: "list", pool: poolOf(raw.pool) };
+  }
+  if (op === "collections") return { op: "collections" };
+  if (op === "collection-new") {
+    const form = (formValue && typeof formValue === "object" ? formValue : {}) as Record<string, unknown>;
+    const name = typeof form.collection_name === "string" ? form.collection_name.trim().slice(0, 30) : "";
+    // 名字为空不在这里丢弃：交给 ensureCollection 回一句「任务集名字不能为空」，
+    // 否则用户点了按钮什么反应都没有，只能猜哪里错了。
+    return { op: "collection-new", pool: poolOf(form.collection_pool), name };
   }
   if (op === "push-card") return { op: "push-card" };
   if (op === "help") return { op: "help" };
