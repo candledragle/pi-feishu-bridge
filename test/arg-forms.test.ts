@@ -36,6 +36,13 @@ test("TC-POOL-45 每张参数卡片都有表单与提交按钮，标题按命令
     assert.ok(json.includes('"arg_form"'), `${kind} 缺表单`);
     assert.ok(json.includes('"arg-form"'), `${kind} 缺提交回调值`);
     assert.ok((card as any).header.title.content.length > 0, `${kind} 缺标题`);
+    // 提交按钮必须在 form 容器内，否则飞书直接 400（230099/300123：there is no submit button in the form container）
+    const form = (card as any).elements.find((el: any) => el.tag === "form");
+    assert.ok(form, `${kind} 缺表单容器`);
+    const submit = (form.elements as any[]).find((el: any) => el.tag === "button" && el.action_type === "form_submit");
+    assert.ok(submit, `${kind} 的提交按钮必须在 form 容器内`);
+    // 顶层不能再残留一个 form 外的 action 容器（那就是把按钮挂错位置的老写法）
+    assert.equal((card as any).elements.length, 2, `${kind} 顶层应只有说明 + 表单两个元素`);
   }
   assert.equal(isArgFormKind("pool-move"), true);
   assert.equal(isArgFormKind("pool-push"), false);

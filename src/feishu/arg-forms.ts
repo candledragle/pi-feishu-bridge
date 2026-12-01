@@ -196,18 +196,15 @@ export function buildArgFormCard(kind: ArgFormKind, data: ArgFormData): Record<s
       ? `\n\n> 选项过多，只列了前面一部分；其余请直接用命令手输（如 \`/${kind} …\`）。`
       : "";
 
+  // 提交按钮必须直接放在 form 容器内：飞书会校验「form 里至少一个 form_submit 按钮」，
+  // 放到 form 外面直接 400（code 230099 / ErrCode 300123：there is no submit button in the form container）
   elements.push({
-    tag: "action",
-    actions: [
-      {
-        tag: "button",
-        name: "arg_form_submit",
-        text: { tag: "plain_text", content: "执行" },
-        type: "primary",
-        action_type: "form_submit",
-        value: { op: "arg-form", form: kind },
-      },
-    ],
+    tag: "button",
+    name: "arg_form_submit",
+    text: { tag: "plain_text", content: "执行" },
+    type: "primary",
+    action_type: "form_submit",
+    value: { op: "arg-form", form: kind },
   });
 
   return {
@@ -221,9 +218,8 @@ export function buildArgFormCard(kind: ArgFormKind, data: ArgFormData): Record<s
       {
         tag: "form",
         name: "arg_form",
-        elements: elements.filter((el) => el.tag !== "action"),
+        elements,
       },
-      elements[elements.length - 1],
     ],
   };
 }
