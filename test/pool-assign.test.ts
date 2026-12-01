@@ -156,7 +156,9 @@ test("TC-POOL-62 播报文案带 @ 与缺失提示", () => {
     stage: "测试中",
     missingNote: MISSING_OWNER_NOTE,
   });
-  assert.match(withNote, /未指派本阶段负责人/);
+  // 2026-12-01 起缺失提示优先引导「绑定阶段固定 @ 人」，仍保留 /pool-assign 这条更细的路径
+  assert.match(withNote, /\/stage-owners/);
+  assert.match(withNote, /\/pool-assign/);
 });
 
 test("TC-POOL-63 pickStageMentions：按阶段挑人，没有就降级并说明", () => {
@@ -170,7 +172,7 @@ test("TC-POOL-63 pickStageMentions：按阶段挑人，没有就降级并说明"
   // 开发中没指派 → 不 @ 人，但要带缺失提示
   const devMissing = pickStageMentions({ ...base, stage: "开发中" });
   assert.deepEqual(devMissing.openIds, []);
-  assert.match(devMissing.missing ?? "", /未指派本阶段负责人/);
+  assert.match(devMissing.missing ?? "", /\/stage-owners/);
   // 有姓名没 open_id：提示里带上名字，方便追为什么 @ 不到
   const namedButNoId = pickStageMentions({ ...base, stage: "测试中", ownerTester: "王五" });
   assert.deepEqual(namedButNoId.openIds, []);

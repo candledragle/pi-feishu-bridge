@@ -1,6 +1,7 @@
 import { extractTextFromInteractiveCard } from "./interactive-card.ts";
 import { parseRequirementListCommand, type RequirementListCommand } from "./requirement-list.ts";
 import { parsePoolCommand, type PoolCommand } from "./requirement-pool.ts";
+import { parseStageOwnerCommand, type StageOwnerCommand } from "./stage-owners.ts";
 import type { FeishuAttachment, FeishuMessage, ParsedMessageInput } from "./types.ts";
 
 export type BotCommand =
@@ -26,7 +27,11 @@ export type BotCommand =
    * 任务池命令（`/pool-new` … `/version-list`）。
    * 与需求清单同样是判别字段 `name` + 已解析命令对象，避免 handler 二次解析文本。
    */
-  | { name: "requirement-pool"; command: PoolCommand };
+  | { name: "requirement-pool"; command: PoolCommand }
+  /**
+   * 阶段固定 @ 人（`/stage-owners`，别名 `/pool-owners`）：绑一次，之后状态流转自动 @。
+   */
+  | { name: "stage-owners"; command: StageOwnerCommand };
 
 type PostBody = {
   title?: string;
@@ -214,6 +219,9 @@ export function parseBotCommand(text: string): BotCommand | undefined {
   // 任务池：/pool-new、/pool-temp、/pool-version、/pool-push、/pool-move、/version-list
   const poolCommand = parsePoolCommand(trimmed);
   if (poolCommand) return { name: "requirement-pool", command: poolCommand };
+  // 阶段固定 @ 人：/stage-owners 开发中 @张三 @李四
+  const stageOwnerCommand = parseStageOwnerCommand(trimmed);
+  if (stageOwnerCommand) return { name: "stage-owners", command: stageOwnerCommand };
   const configMatch = trimmed.match(/^\/config(?:\s+(.+))?$/s);
   if (configMatch) {
     const rest = (configMatch[1] || "").trim();
@@ -259,6 +267,7 @@ export function getCommandList(): string {
     "/pool — 任务池按钮面板（新建 / 看池 / 推进 / 全部命令）",
     "/pool-add — 把对话里聊出来的需求草稿入池（先看草稿，再选池与任务集）",
     "/pool-assign — 指派阶段负责人（产品/开发/测试），状态流转时 @ 到他",
+    "/stage-owners — 绑定某阶段固定 @ 人：/stage-owners 开发中 @张三（绑一次，之后全自动）",
     "/pool-undo <序号|任务ID> — 撤销推进，退回规划中",
     "/pool-new <描述> [临时池|版本池] — 建一条「规划中」任务（默认进临时池）",
     "/pool-edit <序号> <补充内容> — 把补充内容追加到该任务的 01-需求.md",

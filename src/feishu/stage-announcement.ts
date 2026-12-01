@@ -11,6 +11,7 @@ import { debugLog } from "./debug.ts";
 import { GROUP_STAGES, type GroupStage } from "./group-stage.ts";
 import { setNeedAnnouncedStage } from "./requirement-pool.ts";
 import { STAGE_OWNER } from "./requirement-pool.ts";
+import { readStageOwners, stageBinding, type StageOwners } from "./stage-owners.ts";
 import type { FeishuTransport } from "./transport.ts";
 
 /** 各阶段的播报口径：一句话说清「现在到哪了、下一步谁做」 */
@@ -49,8 +50,9 @@ export function formatMentions(openIds: string[]): string {
   return `${unique.map((id) => `<at user_id="${id}"></at>`).join(" ")} `;
 }
 
-/** 阶段责任人缺失时的提示（不阻断播报，但让人知道该去指派） */
-export const MISSING_OWNER_NOTE = "（未指派本阶段负责人，发 /pool-assign 指派后下一轮会 @ 他）";
+/** 阶段责任人缺失时的提示（不阻断播报，但让人知道该去绑定或指派） */
+export const MISSING_OWNER_NOTE =
+  "（这个阶段还没绑定 @ 人，发 /stage-owners 开发中 @某人 一次绑定，之后自动 @；也可用 /pool-assign 只对这个任务指派）";
 
 /** 一条待播报记录（纯数据，便于单测） */
 export type AnnouncementItem = {
@@ -72,18 +74,25 @@ export type AnnouncementItem = {
 };
 
 /**
- * 该阶段该 @ 谁：
- * - 待发布 → @所有人；
- * - 其余阶段 → 对应责任人；责任人没指派时，分析中退回 @ 提出人（提出人天然是这阶段要对齐的人）。
- * 返回 openIds 与 missing（缺失原因，用于文案提示）。
+ * 该阶段该 @ 谁（2026-12-01 用户要求「不需要选，按状态自动 @ 特定的人」）：
+ *   1. 任务级指派（`/pool-assign`）—— 个别任务要特殊对待时才用，最具体，优先；
+ *   2. 阶段固定配置（`/stage-owners`，`stage-owners.json`）—— 默认就走这条，绑一次全自动；
+ *   3. 分析中退回需求提出人（提出人天然要对齐这个阶段）；
+ *   4. 待发布且没绑定时 @所有人；
+ *   5. 都没有 → 不 @ 人，文案里提示去绑定。
  */
-export function pickStageMentions(item: AnnouncementItem): { openIds: string[]; missing?: string } {
+export function pickStageMentions(
+  item: AnnouncementItem,
+  owners?: StageOwners,
+): { openIds: string[]; missing?: string } {
   const role = STAGE_OWNER[item.stage];
   if (!role) return { openIds: [] };
-  if (role === "all") return { openIds: ["all"] };
+  const bound = owners ? stageBinding(owners, item.stage) : undefined;
+  // 待发布的默认是 @所有人，但用户显式绑了人就按绑定来
+  if (role === "all") return bound ? { openIds: bound.openIds } : { openIds: ["all"] };
   const openId =
     role === "产品"
-      ? item.ownerProductOpenId ?? item.requesterOpenId
+      ? item.ownerProductOpenId
       : role === "开发"
         ? item.ownerDevOpenId
         : item.ownerTesterOpenId;
@@ -94,6 +103,9 @@ export function pickStageMentions(item: AnnouncementItem): { openIds: string[]; 
         ? item.ownerDev
         : item.ownerTester;
   if (openId) return { openIds: [openId] };
+  if (bound) return { openIds: bound.openIds };
+  // 分析中没绑定时退回提出人（提出人是这阶段必须对齐的人）
+  if (role === "产品" && item.requesterOpenId) return { openIds: [item.requesterOpenId] };
   // 有姓名但没 open_id：说明指派时没在可见范围里匹配到人，文案里带上名字更可追
   return { openIds: [], missing: name ? `${MISSING_OWNER_NOTE}（当前记的是「${name}」）` : MISSING_OWNER_NOTE };
 }
@@ -165,11 +177,13 @@ export async function syncStageAnnouncements(
   if (!existsSync(poolRoot)) return { announced: 0, failed: 0 };
   const pending = planAnnouncements(collectAnnouncementItems(poolRoot));
   if (pending.length === 0) return { announced: 0, failed: 0 };
+  // 阶段固定 @ 人每轮读一次（文件很小，读错也不抛，readStageOwners 内部已降级）
+  const owners = readStageOwners(cwd);
   let announced = 0;
   let failed = 0;
   for (const item of pending) {
     try {
-      const mentions = pickStageMentions(item);
+      const mentions = pickStageMentions(item, owners);
       await transport.sendText(
         item.chatId,
         buildStageAnnouncementText({ ...item, mentions: mentions.openIds, missingNote: mentions.missing }),

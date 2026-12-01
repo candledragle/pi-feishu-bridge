@@ -31,6 +31,13 @@ import { isDraftStale, readPoolDraft } from "./pool-draft.ts";
 import { readCollections } from "./collections.ts";
 import { readVersions } from "./versions.ts";
 import { buildArgFormCard } from "./arg-forms.ts";
+import {
+  extractMentions,
+  formatStageOwners,
+  readStageOwners,
+  writeStageOwners,
+  type StageOwners,
+} from "./stage-owners.ts";
 import { basename, dirname } from "node:path";
 import { applyGroupStageAvatar, avatarCachePath } from "./group-stage.ts";
 import { syncFeedbackToPool } from "./feedback-intake.ts";
@@ -353,6 +360,86 @@ export class FeishuMessageHandler {
       // 需求池挂在会话当前工作区下，cwd 与 /status 同源
       const { cwd } = this.conversations.getStatus(key);
       await transport.replyText(msg.messageId, buildRequirementListReply(cwd, command.query));
+      return true;
+    }
+
+    if (command.name === "stage-owners") {
+      const { cwd } = this.conversations.getStatus(key);
+      const current = readStageOwners(cwd);
+
+      if (command.command.kind === "list") {
+        await transport.replyText(msg.messageId, formatStageOwners(current));
+        return true;
+      }
+
+      if (command.command.kind === "clear") {
+        const next: StageOwners = { ...current };
+        delete next[command.command.stage];
+        const written = writeStageOwners(cwd, next);
+        await transport.replyText(
+          msg.messageId,
+          written.ok
+            ? `已解绑「${command.command.stage}」的固定 @ 人，这个阶段不再自动 @。`
+            : written.error || "写配置失败。",
+        );
+        return true;
+      }
+
+      // bind：优先用消息里 @ 出来的人（open_id 最准），没 @ 就用文本姓名去可见范围里找
+      const mentioned = extractMentions(msg.mentions);
+      let openIds: string[] = [];
+      let names: string[] = [];
+      const onlyOne = command.command.rawNames.length === 1 ? command.command.rawNames[0] : "";
+      if (mentioned.length > 0) {
+        openIds = mentioned.map((m) => m.openId);
+        names = mentioned.map((m, i) => m.name || mentioned[i]?.openId || m.openId);
+      } else if (onlyOne === "所有人" || onlyOne === "all") {
+        openIds = ["all"];
+        names = [];
+      } else {
+        const directory = await resolveMemberDirectory(transport);
+        const problems: string[] = [];
+        for (const raw of command.command.rawNames) {
+          const matched = findMemberByName(directory, raw);
+          if (matched.entry) {
+            if (!openIds.includes(matched.entry.openId)) {
+              openIds.push(matched.entry.openId);
+              names.push(matched.entry.name);
+            }
+          } else if (matched.candidates.length > 0) {
+            problems.push(`「${raw}」重名或近似：${matched.candidates.join("、")}，请写全名或直接 @`);
+          } else {
+            problems.push(`可见范围里没找到「${raw}」`);
+          }
+        }
+        if (openIds.length === 0) {
+          await transport.replyText(
+            msg.messageId,
+            `${problems.join("\n")}\n提示：直接 @ 人最准，例如 /stage-owners ${command.command.stage} @张三`,
+          );
+          return true;
+        }
+      }
+
+      const next: StageOwners = {
+        ...current,
+        [command.command.stage]: { openIds: Array.from(new Set(openIds)), names },
+      };
+      const written = writeStageOwners(cwd, next);
+      if (!written.ok) {
+        await transport.replyText(msg.messageId, written.error || "写配置失败。");
+        return true;
+      }
+      debugLog("feishu.stage_owners.bound", {
+        stage: command.command.stage,
+        count: openIds.length,
+        viaMention: mentioned.length > 0,
+      });
+      await transport.replyText(
+        msg.messageId,
+        `已绑定「${command.command.stage}」→ ${openIds.includes("all") ? "@所有人" : names.join("、") || "（未命名）"}。\n` +
+          `以后任何任务流转到这个阶段，播报都会自动 @ 他们，不用再逐个任务指派。`,
+      );
       return true;
     }
 
