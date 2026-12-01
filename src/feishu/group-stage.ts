@@ -93,7 +93,9 @@ async function ensureAvatarKey(
 
 /**
  * 改一个群的头像。
- * 飞书接口：`PATCH /open-apis/im/v1/chats/:chat_id`，`avatar` 传 image_key。
+ * 飞书接口：`PUT /open-apis/im/v1/chats/:chat_id`（更新群信息），`avatar` 传 image_key。
+ * 2026-12-01 实测：`PATCH` 同一路径返回 `404 page not found`——写了 PATCH 的版本从未生效，
+ * 群头像一直停在默认图；且失败只落 debugLog，肉眼看不到。
  */
 export async function applyGroupStageAvatar(
   transport: FeishuTransport,
@@ -107,7 +109,7 @@ export async function applyGroupStageAvatar(
   try {
     await transport.requestApi({
       url: `/open-apis/im/v1/chats/${chatId}`,
-      method: "PATCH",
+      method: "PUT",
       data: { avatar: imageKey },
     });
     debugLog("feishu.group.avatar_updated", { chatId, stage });

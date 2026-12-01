@@ -14,6 +14,7 @@ import {
   collectAvatarSyncItems,
   isGroupStage,
   planAvatarUpdates,
+  applyGroupStageAvatar,
   type AvatarSyncItem,
 } from "../src/feishu/group-stage.ts";
 
@@ -27,6 +28,13 @@ function makePool(): string {
     mkdirSync(join(root, stage), { recursive: true });
   }
   return root;
+}
+
+/** 临时目录（供缓存文件等用） */
+function makeRoot(): string {
+  const base = mkdtempSync(join(tmpdir(), "pi-avatar-root-"));
+  roots.push(base);
+  return base;
 }
 
 function writeManifest(dir: string, data: Record<string, unknown>): void {
@@ -93,4 +101,24 @@ test("TC-POOL-27 扫需求池：只收有 group_chat_id 的，坏文件跳过", 
 
 test("TC-POOL-28 image_key 缓存落在工作区 .pi/feishu 下", () => {
   assert.equal(avatarCachePath("/w/x"), "/w/x/.pi/feishu/group-avatars.json");
+});
+
+// TC-POOL-79：改群头像必须用 PUT（PATCH 实测 404，写了也白写）
+test("TC-POOL-79 applyGroupStageAvatar 用 PUT 更新群信息并带上 image_key", async () => {
+  const calls: { url: string; method: string; data?: unknown }[] = [];
+  const fakeTransport = {
+    requestApi: async (req: { url: string; method: string; data?: unknown }) => {
+      calls.push(req);
+      return {};
+    },
+  } as unknown as Parameters<typeof applyGroupStageAvatar>[0];
+  const cwd = makeRoot();
+  const cacheFile = join(cwd, "group-avatars.json");
+  // 缓存里已有 key，避免真去上传图片
+  const ok = await applyGroupStageAvatar(fakeTransport, "oc_demo", "开发中", cacheFile, { 开发中: "v3_fake_key" });
+  assert.equal(ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, "PUT");
+  assert.equal(calls[0].url, "/open-apis/im/v1/chats/oc_demo");
+  assert.deepEqual(calls[0].data, { avatar: "v3_fake_key" });
 });
