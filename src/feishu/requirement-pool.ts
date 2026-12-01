@@ -132,9 +132,18 @@ export function parsePoolCommand(text: string): PoolCommand | undefined {
       if (tokens.length !== 1) return undefined;
       return { kind: "undo", ref: tokens[0] };
     }
-    case "pool-new":
-      // `/pool-new` 不带内容时按「缺参数」处理，交给上层提示用法
-      return rest ? { kind: "new", pool: "临时池", desc: rest } : undefined;
+    case "pool-new": {
+      // `/pool-new <描述>` 默认进临时池；描述末尾写「版本池」「临时池」可显式指定池
+      if (!rest) return undefined;
+      const tokens = rest.split(" ").filter(Boolean);
+      const tail = tokens[tokens.length - 1];
+      if (tail === "临时池" || tail === "版本池") {
+        // 末尾是池名：前面必须还有描述，否则算缺描述（`/pool-new 版本池` 不建任务）
+        const desc = tokens.slice(0, -1).join(" ");
+        return desc ? { kind: "new", pool: tail, desc } : undefined;
+      }
+      return { kind: "new", pool: "临时池", desc: rest };
+    }
     case "pool-temp":
       return rest ? undefined : { kind: "list", pool: "临时池" };
     case "pool-version":
@@ -823,7 +832,7 @@ export function runPoolCommand(
         now: new Date(),
       });
       if (!created.ok) return created.error;
-      return `已加入${command.pool}：${created.id}\n状态：规划中（可用 /pool-push <需求ID> <版本号> 推进到版本）`;
+      return `已加入${command.pool}：${created.id}\n状态：规划中（可用 /pool-push <序号> <版本号> 推进到版本，序号见 /pool-list）`;
     }
     case "list":
       return formatPoolList(command.pool, readPoolTasks(pool.root, command.pool));

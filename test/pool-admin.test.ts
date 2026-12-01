@@ -187,3 +187,31 @@ test("TC-POOL-43 新命令经 parseBotCommand 分发，且不抢 /req 与 /pool 
   });
   assert.equal(parseBotCommand("/version"), undefined, "裸 /version 不是命令");
 });
+
+test("TC-POOL-44 /pool-new 可显式指定池，缺省仍是临时池", () => {
+  assert.deepEqual(parsePoolCommand("/pool-new 登录页卡顿"), {
+    kind: "new",
+    pool: "临时池",
+    desc: "登录页卡顿",
+  });
+  assert.deepEqual(parsePoolCommand("/pool-new 登录页卡顿 版本池"), {
+    kind: "new",
+    pool: "版本池",
+    desc: "登录页卡顿",
+  });
+  assert.deepEqual(parsePoolCommand("/pool-new 麦位掉线排查 临时池"), {
+    kind: "new",
+    pool: "临时池",
+    desc: "麦位掉线排查",
+  });
+  // 只有池名没有描述 = 缺描述
+  assert.equal(parsePoolCommand("/pool-new 版本池"), undefined);
+  assert.equal(parsePoolCommand("/pool-new"), undefined);
+
+  const { base } = makePool();
+  const out = runPoolCommand(base, { kind: "new", pool: "版本池", desc: "指定池建任务" });
+  assert.ok(out.includes("已加入版本池"), out);
+  const tasks = readPoolTasks(join(base, "知识库", "需求池"), "版本池");
+  assert.equal(tasks.length, 1);
+  assert.equal(tasks[0].pool, "版本池");
+});
