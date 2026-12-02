@@ -100,11 +100,20 @@ test("TC-POOL-13 卡片回调解析：认 formValue/平铺两种形态，去重�
   assert.equal(normalizeVersion("1.2.0/../x"), undefined);
 });
 
-test("TC-POOL-14 群名与群内文案：日期前缀、长度上限、@所有人 与背景", () => {
-  const now = new Date(2026, 10, 30, 10, 0, 0);
-  assert.equal(buildGroupName(now, "任务管理面板"), "2026-11-30-任务管理面板");
-  const long = buildGroupName(now, "长".repeat(80));
+test("TC-POOL-14 群名与群内文案：版本号前缀、长度上限、@所有人 与背景", () => {
+  // 群名 = 版本号-需求ID，版本号统一带 v，如 v1.3.6-R-20261201-后台点击事件优化
+  const need = { id: "R-20261201-后台点击事件优化", name: "后台点击事件优化" };
+  assert.equal(buildGroupName("1.3.6", need), "v1.3.6-R-20261201-后台点击事件优化");
+  assert.equal(buildGroupName("v1.4.0", need), "v1.4.0-R-20261201-后台点击事件优化", "已经带 v 的不重复加");
+  assert.equal(buildGroupName("  ", need), "R-20261201-后台点击事件优化", "没版本号只留需求ID，不能因此不建群");
+  assert.equal(
+    buildGroupName("1.2", { id: "R-20260101-X", name: "完整名称" }),
+    "v1.2-R-20260101-X-完整名称",
+    "需求ID 不含名称时补上名称",
+  );
+  const long = buildGroupName("v1.3.6", { id: `R-20261201-${"长".repeat(80)}`, name: "长".repeat(80) });
   assert.ok(long.length <= 60, `群名超长：${long.length}`);
+  assert.ok(long.startsWith("v1.3.6-R-20261201-"), `截断不能把版本号与需求ID 截掉：${long}`);
   const text = buildAnnouncementText({ id: "R-20261130-a", name: "任务管理面板", desc: "要把池子管起来" });
   assert.ok(text.includes('<at user_id="all">所有人</at>'));
   assert.ok(text.includes("【需求背景】") && text.includes("要把池子管起来"));

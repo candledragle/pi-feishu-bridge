@@ -797,7 +797,7 @@ export async function provisionGroupsFor(
   for (const id of ids) {
     const brief = findNeedBrief(root, id);
     if (!brief) continue;
-    const groupName = buildGroupName(new Date(), brief.name);
+    const groupName = buildGroupName(version, { id: brief.id, name: brief.name });
     // 群成员 = 能用 KK 的全部员工 + 推送人 + 阶段责任人 + 需求提出人
     // （只建不加人的群等于白建，用户根本看不到）
     const owners = readOwners(brief.dir);

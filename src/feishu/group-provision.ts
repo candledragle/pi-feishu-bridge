@@ -4,21 +4,31 @@
  * 两条硬约束（实测/官方口径）：
  * - 建群与拉人都要权限：`im:chat:create` 已有，`im:chat.members:write_only` 未授权，
  *   所以带 memberOpenIds 时可能整体失败，失败要如实回给用户，不许静默；
- * - 群名里的时间取推进会那天（本地时区），格式 `YYYY-MM-DD-需求名称`。
+ * - 群名取「版本号-需求ID」（需求ID 自带日期段与名称），如 `v1.3.6-R-20261201-后台点击事件优化`。
  */
 import type { FeishuTransport } from "./transport.ts";
 import { debugLog } from "./debug.ts";
 
-/** 群名长度上限（飞书群名 60 字，留余量给日期前缀） */
+/** 群名长度上限（飞书群名 60 字，超长截名称尾巴，版本号与需求 ID 必须保得住） */
 const MAX_GROUP_NAME = 60;
 
-export function buildGroupName(now: Date, needName: string): string {
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  const prefix = `${y}-${m}-${d}-`;
-  const room = MAX_GROUP_NAME - prefix.length;
-  return `${prefix}${needName.slice(0, Math.max(1, room))}`;
+/** 版本号统一带 v 前缀：1.3.6 / v1.3.6 / 2026.11 都建成 `v…`，避免同一个版本在群名上一半带 v 一半不带 */
+export function versionPrefix(version: string): string {
+  const v = version.trim();
+  if (!v) return "";
+  return /^v/i.test(v) ? v : `v${v}`;
+}
+
+/**
+ * 群名 = `版本号-需求ID`（如 `v1.3.6-R-20261201-后台点击事件优化`）。
+ * 需求ID 一般已含名称，不含时把名称补在后面，保证群里一眼看懂；
+ * 没有版本号时退化成只有需求ID —— 不能因为没版本就不建群。
+ */
+export function buildGroupName(version: string, need: { id: string; name: string }): string {
+  const prefix = versionPrefix(version);
+  const tail = need.name && !need.id.includes(need.name) ? `${need.id}-${need.name}` : need.id;
+  const name = prefix ? `${prefix}-${tail}` : tail;
+  return name.length > MAX_GROUP_NAME ? name.slice(0, MAX_GROUP_NAME) : name;
 }
 
 /** 群内首条消息：@所有人 + 背景/要做的事 */
