@@ -39,6 +39,7 @@ import { FeishuScheduleService } from "../../feishu/schedule-service.ts";
 import { FeishuScheduler } from "../../feishu/scheduler.ts";
 import { ScheduleStore } from "../../feishu/schedule-store.ts";
 import { LearnApprovalClient } from "../../feishu/learn-approval.ts";
+import { markStageNoticed, planStageNotice } from "../../feishu/stage-notice.ts";
 import { ReplyCard, resolveCardTarget } from "../../feishu/reply-card.ts";
 import { installExitFlush } from "../../feishu/live-cards.ts";
 import { electExtensionLeader } from "../../feishu/process-guard.ts";
@@ -194,6 +195,25 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
     const activeTransport = transport;
     if (!activeTransport) throw new Error("飞书连接未启动");
     await activeTransport.updateCard(messageId, card);
+  });
+  // 阶段「提前 @」：分析完成/开发完成那一刻由模型调 feishu_stage_notify 主动发，
+  // 不等桥接那轮 5 分钟的目录轮询（轮询只能看到「已经进阶段了」，那时活儿已经开始了）。
+  // 发送成功才记 noticed_stages；发失败不记，下次进阶段那条播报照旧 @ 人，不会漏通知。
+  conversations.setStageNoticeSender(async (_key, needId, stage, note) => {
+    const activeTransport = transport;
+    if (!activeTransport) return { ok: false, message: "飞书连接未启动，跳过阶段 @，继续原流程。" };
+    const plan = planStageNotice({ cwd: process.cwd(), needId, stage, note });
+    if (!plan.ok) {
+      return { ok: false, message: `${plan.reason ?? "规划失败"}（跳过阶段 @，继续原流程）` };
+    }
+    if (!plan.chatId || !plan.text || !plan.needDir) {
+      return { ok: false, message: "阶段 @ 规划结果不完整（缺群或文案），跳过阶段 @，继续原流程。" };
+    }
+    await activeTransport.sendText(plan.chatId, plan.text);
+    if (!markStageNoticed(plan.needDir, stage)) {
+      debugLog("feishu.stage_notice.mark_missing", { needId, stage, needDir: plan.needDir });
+    }
+    return { ok: true, message: `已在需求群提前 @ 「${stage}」责任人（进阶段那条播报将不再重复 @ 同一人）。` };
   });
   // 外部唤醒轮的兜底卡：异步子 agent 跑完 / 后台任务回传会唤醒会话再跑一轮，
   // 那一轮没有 prompt 调用方（不收消息、不返回值），这里给它开一张流式卡片，

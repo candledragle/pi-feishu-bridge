@@ -62,6 +62,8 @@ export type AnnouncementItem = {
   stage: GroupStage;
   version?: string;
   announcedStage?: string;
+  /** 已经提前 @ 过的阶段（Pi 侧 `feishu_stage_notify` 写的 noticed_stages）；进阶段时不再重复 @ */
+  noticedStages?: string[];
   /** 阶段责任人（姓名 + open_id）与提出人；用来决定 @ 谁 */
   ownerProduct?: string;
   ownerProductOpenId?: string;
@@ -145,6 +147,9 @@ export function collectAnnouncementItems(poolRoot: string): AnnouncementItem[] {
           version: typeof data.version === "string" && data.version ? data.version : undefined,
           announcedStage:
             typeof data.announced_stage === "string" ? data.announced_stage : undefined,
+          noticedStages: Array.isArray(data.noticed_stages)
+            ? (data.noticed_stages as unknown[]).filter((s): s is string => typeof s === "string")
+            : undefined,
           ownerProduct: typeof data.owner_product === "string" ? data.owner_product : undefined,
           ownerProductOpenId:
             typeof data.owner_product_open_id === "string" ? data.owner_product_open_id : undefined,
@@ -183,7 +188,11 @@ export async function syncStageAnnouncements(
   let failed = 0;
   for (const item of pending) {
     try {
-      const mentions = pickStageMentions(item, owners);
+      // 该阶段已经「开始前」提前 @ 过（分析完成 / 开发完成那一刻），进阶段这条只发文字不再 @ 人，避免同一人被 @ 两次
+      const alreadyNoticed = (item.noticedStages ?? []).includes(item.stage);
+      const mentions = alreadyNoticed
+        ? { openIds: [] as string[], missing: undefined }
+        : pickStageMentions(item, owners);
       await transport.sendText(
         item.chatId,
         buildStageAnnouncementText({ ...item, mentions: mentions.openIds, missingNote: mentions.missing }),

@@ -14,6 +14,7 @@ import type { FeishuBridgeRuntime, BridgeJobEvent } from "../../feishu/bridge-ru
 import { CHILD_SESSION_ENV, ensureRoot, loadConfig, readJson, STATE_PATH, writeJson } from "../../feishu/config.ts";
 import { debugLog } from "../../feishu/debug.ts";
 import { ExternalCardController, type ExternalCardOpener } from "../../feishu/external-card.ts";
+import { isNoticeStage, type NoticeStage } from "../../feishu/stage-notice.ts";
 import { waitForPrompt } from "../../feishu/prompt-timeout.ts";
 import type { ResumeScope, ResumeSessionPage } from "../../feishu/cards.ts";
 import type { ReplyCardSink } from "../../feishu/reply-card.ts";
@@ -134,6 +135,16 @@ export class PiConversationRuntime implements ConversationRuntime {
    */
   private learnApprovalQuerier?: (key: string, instanceCode: string) => Promise<LearnApprovalResult>;
   /**
+   * 【只发送】阶段「提前 @」的能力，由适配器注入（需要飞书群连接，Runtime 层不直接碰）。
+   * 返回 `{ok, message}`：ok=false 时 message 就是不能发的理由（没群 / 已 @ 过 / 找不到需求）。
+   */
+  private stageNoticeSender?: (
+    key: string,
+    needId: string,
+    stage: NoticeStage,
+    note?: string,
+  ) => Promise<{ ok: boolean; message: string }>;
+  /**
    * 外部唤醒轮的兜底卡能力，由适配器注入（需要飞书连接与路由）。
    * 异步子 agent 完成 / 后台任务回传会唤醒会话再跑一轮，那一轮没有 prompt 调用方，
    * 没有这个能力时它的输出会被静默丢弃，用户收不到任何通知。
@@ -145,6 +156,16 @@ export class PiConversationRuntime implements ConversationRuntime {
   /** 由适配器注入卡片发送器（飞书连接就绪后调用） */
   setAskSender(sender: (key: string, card: object) => Promise<string | undefined>) {
     this.askSender = sender;
+  }
+
+  /**
+   * 由适配器注入「阶段提前 @」发送器（飞书连接就绪后调用）。
+   * 与轮询播报分工：轮询负责「已经进阶段了」的通知；这个负责「分析完成 / 开发完成那一刻」提前 @。
+   */
+  setStageNoticeSender(
+    sender: (key: string, needId: string, stage: NoticeStage, note?: string) => Promise<{ ok: boolean; message: string }>,
+  ) {
+    this.stageNoticeSender = sender;
   }
 
   /** 由适配器注入进化审批【提交器】（飞书连接就绪后调用）：只建单，不等结果 */
@@ -973,6 +994,57 @@ export class PiConversationRuntime implements ConversationRuntime {
    * 作为 customTools 注入会话（桥接扩展不在会话里加载，所以不能靠 registerTool）。
    * 工具按会话创建，闭包持有该会话的 key，保证卡片只发回提问所在的那个会话。
    */
+  /**
+   * 阶段「提前 @」工具（2026-12-02 用户要求）：分析完成、开发之前 @ 开发；开发完成、测试之前 @ 测试。
+   *
+   * 为什么要模型主动调而不是桥接轮询：轮询看到的是「已经进阶段了」，那时开发/测试已经开始了；
+   * 用户要的是「进来之前就告诉人」。所以由流程在收尾那一刻调一次，桥接只负责发。
+   * 幂等：服务端按 manifest 的 noticed_stages 去重，同一阶段重复调只回一句「已经 @ 过」。
+   */
+  private buildStageNotifyTool(sessionKey: string) {
+    return {
+      name: "feishu_stage_notify",
+      label: "Feishu Stage Notify",
+      description:
+        "Pre-notify the stage owner in the requirement's Feishu group BEFORE the stage starts: "
+        + "stage='开发中' when the requirement doc is finished and you are about to ask whether to start development; "
+        + "stage='测试中' when development is done and you are about to advance the requirement to testing. "
+        + "Sends one @ message; the bridge will not @ the same person again when the stage announcement fires.",
+      promptSnippet: "提前 @ 阶段责任人（分析完成→开发、开发完成→测试）的飞书群消息。",
+      promptGuidelines: [
+        "Call feishu_stage_notify with stage='开发中' right BEFORE asking the user whether to advance to development (需求文档定稿之后、推荐「推进开发」按钮出现之前)。",
+        "Call feishu_stage_notify with stage='测试中' right BEFORE advancing the requirement to 测试中 (代码已合入、单测绿之后)。",
+        "If it returns a reason such as 该需求还没有需求群, just continue the flow — do not create a group for it and do not ask the user.",
+        "Never call it twice for the same stage; a duplicate call answers 「已经提前 @ 过」 and sends nothing.",
+      ],
+      parameters: Type.Object({
+        need_id: Type.String({ description: "需求ID，如 R-20261202-动画礼物播放比例异常" }),
+        stage: Type.String({ description: "只接受「开发中」或「测试中」" }),
+        note: Type.Optional(
+          Type.String({ description: "可选的一句话补充（会单独一行跟在通知后面），比如要对方先看哪份文档" }),
+        ),
+      }),
+      execute: async (_toolCallId: string, params: unknown) => {
+        const raw = (params ?? {}) as { need_id?: unknown; stage?: unknown; note?: unknown };
+        const needId = String(raw.need_id ?? "").trim();
+        const stage = String(raw.stage ?? "").trim();
+        const note = typeof raw.note === "string" ? raw.note : undefined;
+        if (!needId) return askToolResult("Error: need_id 不能为空。");
+        if (!isNoticeStage(stage)) return askToolResult("Error: stage 只接受「开发中」或「测试中」。");
+        if (!this.stageNoticeSender) {
+          return askToolResult("Error: 当前环境没有接入飞书群，无法发阶段 @；跳过即可，继续原流程。");
+        }
+        try {
+          const outcome = await this.stageNoticeSender(sessionKey, needId, stage, note);
+          return askToolResult(outcome.message);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return askToolResult(`Error: 发阶段 @ 失败：${message}。跳过即可，继续原流程。`);
+        }
+      },
+    };
+  }
+
   private buildAskTool(sessionKey: string) {
     return {
       name: "feishu_ask",
@@ -1239,7 +1311,11 @@ export class PiConversationRuntime implements ConversationRuntime {
       sessionManager,
       resourceLoader: loader,
       // 选择题卡片工具只在飞书会话里有意义，故按会话注入而不是扩展注册
-      customTools: [this.buildAskTool(key), ...this.buildLearnApprovalTools(key)],
+      customTools: [
+        this.buildAskTool(key),
+        ...this.buildLearnApprovalTools(key),
+        this.buildStageNotifyTool(key),
+      ],
     } as any);
 
     // 诊断日志：确认自定义工具确实注入到了这个会话。
