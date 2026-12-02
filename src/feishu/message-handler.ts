@@ -27,6 +27,8 @@ import {
   readOwners,
 } from "./requirement-pool.ts";
 import { buildPoolPanelCard, buildPoolPushCard, buildDraftIntakeCard } from "./pool-cards.ts";
+import { buildPoolIntentCard } from "./nl-pool-card.ts";
+import { parsePoolIntent } from "./nl-pool-intent.ts";
 import { isDraftStale, readPoolDraft } from "./pool-draft.ts";
 import { readCollections } from "./collections.ts";
 import { readVersions, openVersionNames } from "./versions.ts";
@@ -193,6 +195,16 @@ export class FeishuMessageHandler {
         return;
       }
 
+      // 自然语言下单（2026-12-02）：「建任务到 1.3.6 任务集并拉群」这类整句不交给 LLM 猜，
+      // 直接把池 / 任务集 / 版本预填进卡片让人确认。没命中就照旧走下面的大模型流程。
+      if (!forceRerun && !parsed.attachments.length) {
+        const intentHandled = await this.handlePoolIntent(msg, key, text);
+        if (intentHandled) {
+          await mark("replied");
+          return;
+        }
+      }
+
       if (!forceRerun && (await this.guardNearDuplicate(msg, key, text))) {
         await mark("replied");
         return;
@@ -266,6 +278,46 @@ export class FeishuMessageHandler {
     } finally {
       // 任何出口都要收尾，否则「收到」表情会一直贴在消息上
       await transport.settleReaction(msg.messageId, outcome);
+    }
+  }
+
+  /**
+   * 自然语言建任务：命中「动作词 + 池/任务集/版本」的句子就发预填卡片。
+   * 返回 true 表示已处理（调用方不再把这句交给 LLM）。
+   * 没有需求池、解析不命中、发卡失败，一律返回 false 让原流程继续，绝不吞消息。
+   */
+  private async handlePoolIntent(msg: FeishuMessage, key: string, text: string): Promise<boolean> {
+    const intent = parsePoolIntent(text);
+    if (!intent) return false;
+    const transport = this.getTransport();
+    if (!transport) return false;
+    const { cwd } = this.conversations.getStatus(key);
+    const root = poolRootOf(cwd);
+    if (!root) return false;
+    try {
+      const card = buildPoolIntentCard(intent, {
+        collections: readCollections(root).map((item) => ({ name: item.name, pool: item.pool })),
+        versions: openVersionNames(root),
+        sessionKind: msg.chatType === "p2p" ? "p2p" : "group",
+        cwd,
+      });
+      await transport.createCard(msg.chatId, card);
+      debugLog("feishu.pool.nl_intent", {
+        messageId: msg.messageId,
+        pool: intent.pool,
+        collection: intent.collection,
+        version: intent.version,
+        wantGroup: intent.wantGroup,
+        chatType: msg.chatType,
+      });
+      return true;
+    } catch (err) {
+      // 发卡失败不能把整条消息吞掉：留痕后交回原流程
+      debugLog("feishu.pool.nl_intent_failed", {
+        messageId: msg.messageId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return false;
     }
   }
 

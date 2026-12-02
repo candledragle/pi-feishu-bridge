@@ -34,6 +34,7 @@ import { createPlannedTask, poolRootOf, promoteToVersion } from "./requirement-p
 import { provisionGroupsFor } from "./message-handler.ts";
 import { isVersionClosed, openVersionNames } from "./versions.ts";
 import { buildArgFormCommand, isArgFormKind } from "./arg-forms.ts";
+import { readPoolIntentForm } from "./nl-pool-intent.ts";
 import { parsePoolCommand, runPoolCommand } from "./requirement-pool.ts";
 import { undoTaskWithNotice } from "./undo-notice.ts";
 import { parseStopTaskActionValue } from "./reply-card.ts";
@@ -110,6 +111,75 @@ export function createCardActionHandler(
       );
       await transport.sendText(action.chatId, reply);
       debugLog("feishu.pool.draft_added", { pool: draftAction.pool, collection: draftAction.collection });
+      return;
+    }
+
+    // 自然语言建任务卡片（识别出池/任务集/版本后发的那张）：建任务 → 可选推进 → 可选拉群
+    const nlValue = action.value as { op?: string; session?: string; cwd?: string } | undefined;
+    if (nlValue?.op === "nl-new") {
+      if (!transport) return;
+      const intent = readPoolIntentForm((action.formValue ?? {}) as Record<string, unknown>);
+      if (!intent) {
+        await transport.sendText(action.chatId, "任务描述不能为空：在卡片里填一句说明再点「确认建任务」。");
+        return;
+      }
+      // 卡片自带工作区根：会话可能切过工作区，不能再用 daemon 的 process.cwd()
+      const root = poolRootOf(nlValue.cwd || process.cwd());
+      if (!root) {
+        await transport.sendText(action.chatId, "当前工作区下没有 知识库/需求池，无法建任务。");
+        return;
+      }
+      const created = createPlannedTask(root, {
+        desc: intent.desc,
+        pool: intent.pool,
+        collection: intent.collection,
+        requester: action.operatorOpenId,
+        requesterName: await resolveUserName(action.operatorOpenId ?? "", loadConfig()),
+        now: new Date(),
+      });
+      if (!created.ok || !created.id) {
+        await transport.sendText(action.chatId, `建任务失败：${created.error ?? "未知原因"}`);
+        return;
+      }
+      const lines = [
+        `已建任务 ${created.id}（${intent.pool}${intent.collection ? `，任务集：${intent.collection}` : ""}）`,
+      ];
+      if (intent.version) {
+        if (isVersionClosed(root, intent.version)) {
+          lines.push(`版本 ${intent.version} 已关闭，未推进；用 /pool-push ${created.id} <进行中版本> 推进`);
+        } else {
+          const result = promoteToVersion(root, [created.id], intent.version, new Date());
+          if (result.promoted.length > 0) {
+            lines.push(`已推进到 ${intent.version}（状态：分析中）`);
+            if (intent.wantGroup) {
+              // 群聊里点的卡片不拉全体成员：私聊默认拉全公司（用户就是在这个场景下要求的）
+              const groupLines = await provisionGroupsFor(
+                transport,
+                nlValue.cwd || process.cwd(),
+                result.promoted,
+                intent.version,
+                [action.operatorOpenId ?? ""],
+                { includeEveryone: nlValue.session !== "group" },
+              );
+              lines.push(...groupLines);
+            }
+          } else if (result.already.length > 0) {
+            lines.push(`= ${result.already.join("、")}，无需重复推进`);
+          }
+          for (const fail of result.failed) lines.push(`✗ ${fail.id}：${fail.error}`);
+        }
+      } else if (intent.wantGroup) {
+        lines.push("要拉群得先推进到某个版本：选一个版本重新提交，或建完后用 /pool-push 推进。");
+      }
+      await transport.sendText(action.chatId, lines.join("\n"));
+      debugLog("feishu.pool.nl_new", {
+        id: created.id,
+        pool: intent.pool,
+        collection: intent.collection,
+        version: intent.version,
+        wantGroup: intent.wantGroup,
+        session: nlValue.session,
+      });
       return;
     }
 

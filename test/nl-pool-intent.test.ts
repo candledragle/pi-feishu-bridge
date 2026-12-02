@@ -1,0 +1,127 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { parsePoolIntent, readPoolIntentForm } from "../src/feishu/nl-pool-intent.ts";
+import { buildPoolIntentCard } from "../src/feishu/nl-pool-card.ts";
+
+/**
+ * 自然语言建任务的两条硬规矩（2026-12-02 用户要求「识别版本/任务池/任务集，自动填充并弹面板」）：
+ * 1. 只在真的在下单时才触发 —— 误判会把「讨论任务池怎么用」这种话吞掉，用户完全看不到回复；
+ * 2. 卡片必须能被飞书接受 —— 交互组件缺 name、输入框超 1000 字都会被整卡拒绝（230099 / 11310）。
+ */
+
+type Card = Record<string, unknown>;
+
+function walk(node: unknown, visit: (n: Card) => void): void {
+  if (!node || typeof node !== "object") return;
+  if (Array.isArray(node)) {
+    for (const child of node) walk(child, visit);
+    return;
+  }
+  const card = node as Card;
+  visit(card);
+  for (const value of Object.values(card)) walk(value, visit);
+}
+
+const CARD_CTX = {
+  collections: [{ name: "v1.3.5", pool: "版本池" }],
+  versions: ["1.3.7", "1.3.6"],
+  sessionKind: "p2p" as const,
+  cwd: "/tmp/workspace",
+};
+
+test("命中用户原话：建任务到 1.3.6 任务集并拉群", () => {
+  const intent = parsePoolIntent("建任务到1.3.6任务集并拉群");
+  assert.ok(intent, "这句话必须触发面板");
+  assert.equal(intent.collection, "1.3.6");
+  assert.equal(intent.version, "1.3.6");
+  assert.equal(intent.pool, "版本池");
+  assert.equal(intent.wantGroup, true);
+});
+
+test("正文与指令写在一句里时，正文要留在 desc 里", () => {
+  const text =
+    "其他动画礼物，如Holding hands、Roller coaster.播放时都有明显压缩的现象，先定位一下并修复 / 建任务到1.3.6任务集并拉群";
+  const intent = parsePoolIntent(text);
+  assert.ok(intent);
+  assert.ok(intent.desc.includes("压缩"), `desc 应保留问题描述，实际：${intent.desc}`);
+  assert.ok(!intent.desc.includes("任务集"), `desc 不应残留指令，实际：${intent.desc}`);
+  assert.equal(intent.collection, "1.3.6");
+});
+
+test("疑问句一律不触发（那是在讨论，不是在下单）", () => {
+  for (const text of [
+    "任务池怎么用？",
+    "能不能建个任务到1.3.6任务集",
+    "这个任务集是不是满了",
+    "有没有办法把任务推进到 1.3.6",
+  ]) {
+    assert.equal(parsePoolIntent(text), undefined, `不该触发：${text}`);
+  }
+});
+
+test("没有动作词或没有结构词都不触发", () => {
+  assert.equal(parsePoolIntent("任务池里现在有多少任务"), undefined);
+  assert.equal(parsePoolIntent("建个任务"), undefined, "没提池/任务集/版本，交给 LLM 补问");
+  assert.equal(parsePoolIntent(""), undefined);
+});
+
+test("只说临时池时不推断版本，池按显式值走", () => {
+  const intent = parsePoolIntent("新建任务到临时池：修复登录偶现白屏");
+  assert.ok(intent);
+  assert.equal(intent.pool, "临时池");
+  assert.equal(intent.version, undefined);
+  assert.equal(intent.wantGroup, false);
+});
+
+test("卡片表单解析：空描述拒绝，占位值当未选，包在 form 里也能读", () => {
+  assert.equal(readPoolIntentForm(undefined), undefined);
+  assert.equal(readPoolIntentForm({ nl_desc: "   " }), undefined);
+
+  const intent = readPoolIntentForm({
+    form: { nl_desc: "修复礼物缩放", nl_pool: "版本池", nl_collection: "__none__", nl_version: "__skip__", nl_group: "yes" },
+  });
+  assert.ok(intent);
+  assert.equal(intent.desc, "修复礼物缩放");
+  assert.equal(intent.pool, "版本池");
+  assert.equal(intent.collection, undefined);
+  assert.equal(intent.version, undefined);
+  assert.equal(intent.wantGroup, true);
+});
+
+test("卡片结构：交互组件都带 name，输入框不超飞书 1000 上限，默认值必须在选项里", () => {
+  const card = buildPoolIntentCard(
+    { desc: "修复礼物缩放", pool: "版本池", collection: "1.3.6", version: "1.3.6", wantGroup: true, source: "原话" },
+    CARD_CTX,
+  );
+  const missing: string[] = [];
+  const badInitial: string[] = [];
+  walk(card, (node) => {
+    if (node.tag === "input" || node.tag === "button" || node.tag === "select_static") {
+      if (typeof node.name !== "string" || !node.name) missing.push(String(node.tag));
+    }
+    if (node.tag === "input" && typeof node.max_length === "number" && node.max_length > 1000) {
+      missing.push(`max_length=${node.max_length}`);
+    }
+    if (node.tag === "select_static" && typeof node.initial_option === "string") {
+      const values = (node.options as Array<{ value: string }> | undefined)?.map((o) => o.value) ?? [];
+      if (!values.includes(node.initial_option)) badInitial.push(`${String(node.name)}=${node.initial_option}`);
+    }
+  });
+  assert.deepEqual(missing, [], "缺 name / 超上限会被飞书整卡拒绝");
+  assert.deepEqual(badInitial, [], "initial_option 不在 options 里会被飞书拒绝");
+});
+
+test("卡片按钮回调值带工作区根与会话类型（群里点卡不该拉全公司）", () => {
+  const card = buildPoolIntentCard(
+    { desc: "x", pool: "临时池", wantGroup: false, source: "" },
+    { ...CARD_CTX, sessionKind: "group" },
+  );
+  const values: Card[] = [];
+  walk(card, (node) => {
+    if (node.tag === "button" && node.value && typeof node.value === "object") values.push(node.value as Card);
+  });
+  assert.equal(values.length, 1);
+  assert.equal(values[0].op, "nl-new");
+  assert.equal(values[0].session, "group");
+  assert.equal(values[0].cwd, "/tmp/workspace");
+});
