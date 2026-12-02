@@ -24,6 +24,11 @@ export type FeishuConfig = {
   cardActionWebhookPort?: number;
   cardActionWebhookPath?: string;
   language?: "zh" | "en";
+  /**
+   * 版本完结播报群的 chat_id（【运营&项目沟通群】）。
+   * 写死比按群名翻更稳：按名翻需要 im:chat:readonly 权限，且改群名就失效。
+   */
+  releaseAnnounceChatId?: string;
   reactEmoji?: string;
   autoStart?: boolean;
   /** Long-task notice threshold in seconds (0 disables). */

@@ -37,6 +37,18 @@ import { buildArgFormCommand, isArgFormKind } from "./arg-forms.ts";
 import { readPoolIntentForm } from "./nl-pool-intent.ts";
 import { parsePoolCommand, runPoolCommand } from "./requirement-pool.ts";
 import { undoTaskWithNotice } from "./undo-notice.ts";
+import {
+  buildCompleteCard,
+  buildReviewPickCard,
+  buildVersionRows,
+  buildVersionsCard,
+  isReviewStartCardValue,
+  parseReleaseActionValue,
+} from "./release-cards.ts";
+import { completeVersion, completeVersionWithNotice, formatCompleteReply } from "./release-complete.ts";
+import { parseReviewSelection } from "./release-review.ts";
+import { formatReviewSuiteReply, runVersionReview, type ScheduledRouteBinder } from "./release-review-runner.ts";
+import { canCompleteVersion, completionBlockers } from "./release-tasks.ts";
 import { parseStopTaskActionValue } from "./reply-card.ts";
 import { resolveUserName } from "./user-name.ts";
 import type { ConversationRuntime } from "./runtime.ts";
@@ -56,6 +68,8 @@ export function createCardActionHandler(
   conversations: ConversationRuntime,
   getTransport: () => FeishuTransport | undefined,
   schedule?: FeishuScheduleService,
+  /** 审查会话要绑群路由（回复落到审查群）；不传就只发结论不绑路由（单测/降级） */
+  getBridgeStore?: () => ScheduledRouteBinder | undefined,
 ) {
   return async (action: FeishuCardAction) => {
     const transport = getTransport();
@@ -85,11 +99,38 @@ export function createCardActionHandler(
         return;
       }
       const requesterName = await resolveUserName(action.operatorOpenId ?? "", loadConfig());
+      // 卡片自带工作区根（arg-forms 写在 value.cwd 上）：不能拿 daemon 的 process.cwd()
+      const formCwd = (argFormValue as { cwd?: string }).cwd || process.cwd();
+      // 关闭版本要校验「全部已发生产」并播报到运营群：与文本命令走同一条异步路径
+      if (parsed.kind === "version-close" || parsed.kind === "version-complete") {
+        const version = parsed.version;
+        // 先回执再跑：关版本要翻目录、可能翻页找播报群，慢的时候用户会以为按钮没生效。
+        // 后台跑不 await：卡片回调同步返回，等完整流程会顶到飞书回调超时。
+        await transport.sendText(action.chatId, `正在处理版本 ${version} 的关闭，完成后会在这里回执并播报到运营群。`);
+        void completeVersionWithNotice({
+          transport,
+          cwd: formCwd,
+          version,
+          operatorOpenId: action.operatorOpenId,
+          operatorName: requesterName,
+          force: parsed.kind === "version-complete" ? parsed.force : false,
+          forceReason:
+            parsed.kind === "version-complete" && parsed.force ? "表单提交带 --force 关闭空版本" : undefined,
+        })
+          .then((text) => transport.sendText(action.chatId ?? "", text))
+          .catch((error: unknown) => {
+            const message = error instanceof Error ? error.message : String(error);
+            debugLog("feishu.release.arg_form_complete_failed", { version, error: message });
+            return transport.sendText(action.chatId ?? "", `关闭版本 ${version} 失败：${message}`);
+          });
+        debugLog("feishu.release.arg_form_complete", { version });
+        return;
+      }
       // 撤销要顺带处理群（头像回退 + 群内说明），走专用异步路径
       const reply =
         parsed.kind === "undo"
-          ? await undoTaskWithNotice(transport, process.cwd(), parsed.ref)
-          : runPoolCommand(process.cwd(), parsed, requesterName, action.operatorOpenId);
+          ? await undoTaskWithNotice(transport, formCwd, parsed.ref)
+          : runPoolCommand(formCwd, parsed, requesterName, action.operatorOpenId);
       // 表单里也能触发「推进」这类需要建群的命令时，这里只回文本，群由 /pool-push 卡片那条路径创建
       await transport.sendText(action.chatId, reply);
       debugLog("feishu.pool.arg_form", { form: argFormValue.form, command: commandText });
@@ -180,6 +221,105 @@ export function createCardActionHandler(
         wantGroup: intent.wantGroup,
         session: nlValue.session,
       });
+      return;
+    }
+
+    // 版本发布面板：看版本 → 发版审查（勾口径）/ 完成版本。卡片自带 cwd，全部按它操作。
+    if (isReviewStartCardValue(action.value)) {
+      if (!transport) return;
+      // 点「发版审查」只是换一张勾选卡，不建群、不跑任务
+      await transport.updateCard(
+        action.messageId,
+        buildReviewPickCard({ version: action.value.version, cwd: action.value.cwd }),
+      );
+      return;
+    }
+    const releaseAction = parseReleaseActionValue(action.value);
+    if (releaseAction) {
+      if (!transport) return;
+      const root = poolRootOf(releaseAction.cwd);
+      if (!root) {
+        await transport.sendText(action.chatId ?? "", "当前工作区下没有 知识库/需求池，无法操作版本。");
+        return;
+      }
+      if (releaseAction.op === "versions") {
+        await transport.updateCard(
+          action.messageId,
+          buildVersionsCard({ rows: buildVersionRows(root), cwd: releaseAction.cwd, poolRoot: root }),
+        );
+        return;
+      }
+      if (releaseAction.op === "review-start") {
+        // 飞书卡片做不到「不勾就禁用提交」，只能提交后拒绝并说清（用户 2026-12-02 拍板）
+        const selection = parseReviewSelection(releaseAction.kinds);
+        if (!selection.ok) {
+          await transport.sendText(action.chatId ?? "", `${selection.error}再点「开始审查」。`);
+          return;
+        }
+        const operatorName = await resolveUserName(action.operatorOpenId ?? "", loadConfig());
+        await transport.sendText(
+          action.chatId ?? "",
+          `已开始 ${selection.kinds.length} 套审查（版本 ${releaseAction.version}，操作人 ${operatorName}）：每套各建一个群并 @所有人 发结论。`,
+        );
+        // 卡片回调是同步等 URL 的：先回执，再后台跑，跑完把汇总补一条
+        void runVersionReview({
+          transport,
+          poolRoot: root,
+          version: releaseAction.version,
+          kinds: selection.kinds.map((def) => def.kind),
+          conversations,
+          bridgeStore: getBridgeStore?.(),
+          memberOpenIds: action.operatorOpenId ? [action.operatorOpenId] : [],
+        })
+          .then((suite) => transport.sendText(action.chatId ?? "", formatReviewSuiteReply(suite)))
+          .catch((error) => {
+            const message = error instanceof Error ? error.message : String(error);
+            debugLog("feishu.release.review_failed", { version: releaseAction.version, error: message });
+            return transport.sendText(action.chatId ?? "", `审查执行出错：${message}`);
+          });
+        return;
+      }
+      const version = releaseAction.version;
+      const check = canCompleteVersion(root, version);
+      if (releaseAction.op === "complete") {
+        await transport.updateCard(
+          action.messageId,
+          buildCompleteCard({
+            version,
+            cwd: releaseAction.cwd,
+            total: check.result.tasks.length,
+            canComplete: check.ok,
+            blockers: completionBlockers(root, version),
+          }),
+        );
+        return;
+      }
+      // complete-confirm：判据交给 completeVersion 自己再算一遍（卡片可能挂了几分钟，期间状态会变），
+      // 回执文案也用它算出来的原因，避免「还有需求没发生产」掩盖「未归属待发布 / 空版本」这两种真实原因
+      const operatorName = await resolveUserName(action.operatorOpenId ?? "", loadConfig());
+      const chatId = action.chatId ?? "";
+      await transport.sendText(chatId, `正在关闭版本 ${version}，完成后会在这里回执并播报到运营群。`);
+      // 后台跑不 await：翻目录 + 翻页找播报群可能很久，卡片回调不能被它拖到超时
+      void completeVersion({
+        transport,
+        poolRoot: root,
+        version,
+        operatorOpenId: action.operatorOpenId,
+        operatorName,
+      })
+        .then(async (result) => {
+          await transport.updateCard(
+            action.messageId,
+            buildVersionsCard({ rows: buildVersionRows(root), cwd: releaseAction.cwd, poolRoot: root }),
+          );
+          await transport.sendText(chatId, formatCompleteReply(result, version));
+          debugLog("feishu.release.complete_action", { version, ok: result.ok });
+        })
+        .catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          debugLog("feishu.release.complete_action_failed", { version, error: message });
+          return transport.sendText(chatId, `关闭版本 ${version} 失败：${message}`);
+        });
       return;
     }
 

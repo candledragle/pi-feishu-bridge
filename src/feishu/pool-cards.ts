@@ -161,7 +161,11 @@ export type PoolPanelAction =
  * 任务池面板卡片：把「记命令名」换成「点按钮」。
  * 新建任务用 form（飞书表单里输入描述 + 选池），其余是普通按钮。
  */
-export function buildPoolPanelCard(stats: PoolPanelStats): Record<string, unknown> {
+export function buildPoolPanelCard(
+  stats: PoolPanelStats,
+  /** 带工作区根才出「版本与发版审查」按钮：卡片回调在 daemon 里跑，没有 cwd 就找不到需求池 */
+  options: { cwd?: string } = {},
+): Record<string, unknown> {
   const summary = [
     `临时池 ${stats.tempCount} 条 · 版本池 ${stats.versionCount} 条`,
     `任务集 ${stats.collectionCount} 个 · 未归集 ${stats.looseCount} 条`,
@@ -268,6 +272,16 @@ export function buildPoolPanelCard(stats: PoolPanelStats): Record<string, unknow
             type: "default",
             value: { op: "help" },
           },
+          ...(options.cwd
+            ? [
+                {
+                  tag: "button",
+                  text: { tag: "plain_text", content: "版本管理" },
+                  type: "default",
+                  value: { op: "versions", cwd: options.cwd },
+                },
+              ]
+            : []),
         ],
       },
       {

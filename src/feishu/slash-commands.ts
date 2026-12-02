@@ -81,6 +81,11 @@ export const FEISHU_SLASH_COMMANDS: SlashCommandSpec[] = [
   { command: "pool-sync", zh: "从 feedback 机器人拉新问题入版本池", en: "Pull new feedback records into the version pool" },
   { command: "version-new", zh: "新建版本：/version-new <版本号>，之后可往这个版本推进任务", en: "Create a release version: /version-new <version>" },
   { command: "version-close", zh: "关闭版本：/version-close <版本号>，关掉后不能再往里推进", en: "Close a release version: /version-close <version>" },
+  {
+    command: "version-complete",
+    zh: "完成版本：/version-complete <版本号>，先校验版本内需求全部已发生产，再关闭并 @所有人 播报到运营群（空版本需加 --force）",
+    en: "Complete a release version: /version-complete <version> [--force]",
+  },
   { command: "collection-rename", zh: "任务集改名：/collection-rename <旧集名> <新集名>", en: "Rename a collection: /collection-rename <old> <new>" },
   { command: "collection-delete", zh: "删除任务集：/collection-delete <集名> [--force]，有任务时必须加 --force", en: "Delete a collection: /collection-delete <name> [--force]" },
   { command: "collection-new", zh: "新建任务集（池 → 集 → 任务 三层，仅私聊）", en: "Create a task collection" },

@@ -1,6 +1,7 @@
 /**
  * 参数表单卡片：命令缺参数时发的那张卡。
- * 只测结构与「选项 → 等价命令文本」的组装，回调执行走 runPoolCommand（已有用例覆盖）。
+ * 只测结构与「选项 → 等价命令文本」的组装；回调执行见 `test/release-cards.test.ts`（`version-close` 走
+ * `card-actions` 的 arg-form 分支 → `completeVersionWithNotice`，其余仍走 `runPoolCommand`）。
  */
 import test from "node:test";
 import assert from "node:assert/strict";

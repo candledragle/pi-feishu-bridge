@@ -13,7 +13,8 @@ import { writeFileAtomic } from "./atomic.ts";
 import type { ArgFormKind } from "./arg-forms.ts";
 import { debugLog } from "./debug.ts";
 import { clearPoolDraft, readPoolDraft } from "./pool-draft.ts";
-import { closeVersion, ensureVersion, isVersionClosed, readVersions, type VersionRecord } from "./versions.ts";
+import { COMPLETE_COMMAND } from "./release-complete.ts";
+import { ensureVersion, isVersionClosed, readVersions, type VersionRecord } from "./versions.ts";
 import {
   ensureCollection,
   findCollection,
@@ -97,6 +98,8 @@ export type PoolCommand =
   | { kind: "version-new"; version: string }
   /** `/version-close <版本号>`：关掉版本，之后不允许再往里推 */
   | { kind: "version-close"; version: string }
+  /** `/version-complete <版本> [--force]`：版本完结（四段判据 + 关闭 + 播报）；实际执行走异步分支 */
+  | { kind: "version-complete"; version: string; force: boolean }
   /** `/collection-rename <旧集名> <新集名>`：任务集改名（其下任务跟着走） */
   | { kind: "collection-rename"; from: string; to: string }
   /** `/collection-delete <集名> [--force]`：删任务集；有任务时必须 --force（任务转为未归集） */
@@ -116,6 +119,11 @@ export type PoolTask = {
   version: string;
   createdAt: string;
   dir: string;
+  /**
+   * 所在阶段目录（规划中 / 分析中 / 开发中 / 测试中 / 待发布 / 已发生产）。
+   * 版本视图与「能否完成」都要看它：只看目录名不再够，因为同一目录里既有版本内也有版本外任务。
+   */
+  stage: string;
 };
 
 const POOL_COMMAND_NAMES = [
@@ -134,6 +142,7 @@ const POOL_COMMAND_NAMES = [
   "collection-move",
   "version-new",
   "version-close",
+  "version-complete",
   "collection-rename",
   "collection-delete",
   "pool-edit",
@@ -261,6 +270,15 @@ export function parsePoolCommand(text: string): PoolCommand | undefined {
       if (tokens.length === 0) return { kind: "form", form: "version-close" };
       if (tokens.length !== 1) return undefined;
       return { kind: "version-close", version: tokens[0] };
+    }
+    case "version-complete": {
+      // `/version-complete <版本> [--force]`
+      const tokens = rest.split(" ").filter(Boolean);
+      if (tokens.length === 0) return { kind: "form", form: "version-complete" };
+      const force = tokens.includes("--force");
+      const version = tokens.filter((t) => t !== "--force").join(" ").trim();
+      if (!version) return { kind: "form", form: "version-complete" };
+      return { kind: "version-complete", version, force };
     }
     case "collection-rename": {
       // `/collection-rename <旧集名> | <新集名>`：推荐用 `|` 分隔，两边都能带空格。
@@ -442,6 +460,7 @@ export function readPoolTasks(poolRoot: string, pool?: PoolName): PoolTask[] {
       version: typeof data.version === "string" ? data.version : "",
       createdAt: typeof data.created_at === "string" ? data.created_at : "",
       dir: taskDir,
+      stage: PLANNING_STAGE_DIR,
     };
     if (pool && record.pool !== pool) continue;
     out.push(record);
@@ -519,8 +538,15 @@ export function promoteToVersion(
   ids: string[],
   version: string,
   now: Date,
-): { promoted: string[]; already: string[]; failed: Array<{ id: string; error: string }> } {
+): {
+  promoted: string[];
+  /** 原来已推进、只是没写版本号的需求：原地补上版本（不搬目录、不建群） */
+  assigned: string[];
+  already: string[];
+  failed: Array<{ id: string; error: string }>;
+} {
   const promoted: string[] = [];
+  const assigned: string[] = [];
   // 已经推进过（卡片被重复点击、或多人同时点）：不算失败，只提示「无需重复推进」
   const already: string[] = [];
   const failed: Array<{ id: string; error: string }> = [];
@@ -528,16 +554,39 @@ export function promoteToVersion(
   const versionCheck = ensureVersion(poolRoot, version, now);
   if (!versionCheck.ok) {
     for (const id of ids) failed.push({ id, error: versionCheck.error ?? "版本不可用" });
-    return { promoted, already, failed };
+    return { promoted, assigned, already, failed };
   }
   for (const id of ids) {
     const from = join(poolRoot, PLANNING_STAGE_DIR, id);
     if (!existsSync(join(from, "manifest.json"))) {
+      // 已上线的需求不许再改归属：它已经发过生产，改版本号会让「版本完成的条数」对不上
+      if (existsSync(join(poolRoot, "已发生产", id, "manifest.json"))) {
+        failed.push({ id, error: `${id} 已上线，不允许改归属` });
+        continue;
+      }
       const movedTo = REQUIREMENT_STATUS_DIRS.find((stage) =>
         existsSync(join(poolRoot, stage, id, "manifest.json")),
       );
       if (movedTo) {
-        already.push(`${id}（已在${movedTo}）`);
+        // 存量需求（上线前就推进过、manifest 没有 version）在这里补版本：
+        // 原地写 version，不搬目录、不重建群 —— 建群会把它当「新推进」重发播报、把群头像退回分析中。
+        const needDir = join(poolRoot, movedTo, id);
+        const existed = readManifest(needDir);
+        const existedVersion = String(existed?.version ?? "").trim();
+        if (existed && !existedVersion) {
+          existed.version = version;
+          existed.plan_at = existed.plan_at ?? now.toISOString();
+          existed.updated_at = now.toISOString();
+          try {
+            writeFileAtomic(join(needDir, "manifest.json"), `${JSON.stringify(existed, null, 2)}\n`);
+            assigned.push(id);
+            debugLog("feishu.pool.version_assigned", { id, version, stage: movedTo });
+          } catch (err) {
+            failed.push({ id, error: err instanceof Error ? err.message : String(err) });
+          }
+          continue;
+        }
+        already.push(`${id}（已在${movedTo}${existedVersion ? `，版本 ${existedVersion}` : ""}）`);
       } else {
         failed.push({ id, error: "规划中找不到该任务，可能已被删除" });
       }
@@ -570,7 +619,7 @@ export function promoteToVersion(
       failed.push({ id, error: err instanceof Error ? err.message : String(err) });
     }
   }
-  return { promoted, already, failed };
+  return { promoted, assigned, already, failed };
 }
 
 /** 版本清单：聚合四个阶段里 manifest.version，按版本号倒序 */
@@ -893,6 +942,7 @@ export function promotedTaskList(poolRoot: string): PoolTask[] {
         version: typeof data.version === "string" ? data.version : "",
         createdAt: typeof data.created_at === "string" ? data.created_at : "",
         dir,
+        stage,
       });
     }
     stageTasks.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -1050,6 +1100,11 @@ export function runPoolCommand(
   command: PoolCommand,
   requester?: string,
   requesterOpenId?: string,
+  /**
+   * 同步返回前把「这次到底推进/补归属了哪些需求」交出去。
+   * 建群只看这个，不能看命令里的原始 ids：混了已推进需求时会把它们也拉去建群（重发播报 + 群头像回退）。
+   */
+  onResult?: (result: { promoted: string[]; assigned: string[] }) => void,
 ): string {
   const pool = resolvePoolRoot(cwd);
   if (!pool.ok) return pool.message;
@@ -1084,9 +1139,13 @@ export function runPoolCommand(
       const resolved = resolveTaskRefs(pool.root, command.ids);
       const result = promoteToVersion(pool.root, resolved.ids, command.version, new Date());
       for (const error of resolved.errors) result.failed.push({ id: "序号", error });
+      onResult?.({ promoted: result.promoted, assigned: result.assigned });
       const lines: string[] = [];
       if (result.promoted.length > 0) {
         lines.push(`已推进到 ${command.version}（状态：分析中）：${result.promoted.join("、")}`);
+      }
+      if (result.assigned.length > 0) {
+        lines.push(`已给 ${command.version} 补上版本号（原来已推进）：${result.assigned.join("、")}`);
       }
       for (const dup of result.already) lines.push(`= ${dup}，无需重复推进`);
       for (const fail of result.failed) lines.push(`✗ ${fail.id}：${fail.error}`);
@@ -1101,13 +1160,12 @@ export function runPoolCommand(
         ? `已新建版本 ${command.version}（进行中）。用 /pool-push <序号|需求ID> ${command.version} 推进任务。`
         : `版本 ${command.version} 已在登记表里（进行中），直接推进即可。`;
     }
-    case "version-close": {
-      const closed = closeVersion(pool.root, command.version, new Date());
-      if (!closed.ok) return closed.error ?? "关闭版本失败";
-      return closed.already
-        ? `版本 ${command.version} 已经是关闭状态。`
-        : `已关闭版本 ${command.version}，之后不能再往里推进。`;
-    }
+    case "version-close":
+      // 关版本要先判定「全部需求已发生产」、关完还要播报到运营群，
+      // 本函数是同步纯函数（拿不到 transport）：真正的执行在 message-handler 的异步分支。
+      return `关闭版本请用 ${COMPLETE_COMMAND} ${command.version}（会先校验全部需求已发生产，再播报到运营群）。`;
+    case "version-complete":
+      return `${COMPLETE_COMMAND} 需要联网校验与播报，请直接在对话里发命令（此路径只处理同步指令）。`;
     case "collection-rename": {
       const renamed = renameCollection(pool.root, command.from, command.to, new Date());
       if (!renamed.ok) return renamed.error ?? "任务集改名失败";

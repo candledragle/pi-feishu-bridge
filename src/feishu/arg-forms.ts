@@ -21,6 +21,7 @@ export type ArgFormKind =
   | "pool-undo"
   | "version-new"
   | "version-close"
+  | "version-complete"
   | "pool-edit";
 
 export const ARG_FORM_KINDS: ArgFormKind[] = [
@@ -33,6 +34,7 @@ export const ARG_FORM_KINDS: ArgFormKind[] = [
   "pool-undo",
   "version-new",
   "version-close",
+  "version-complete",
   "pool-edit",
 ];
 
@@ -66,6 +68,10 @@ const FORM_META: Record<ArgFormKind, { title: string; hint: string }> = {
   "pool-undo": { title: "撤销推进", hint: "选一个已推进的任务，退回「规划中」并清空版本信息。" },
   "version-new": { title: "新建版本", hint: "填版本号（如 1.4.0），之后可往这个版本推进任务。" },
   "version-close": { title: "关闭版本", hint: "选一个进行中的版本；关掉后不能再往里推进。" },
+  "version-complete": {
+    title: "完成版本",
+    hint: "选一个进行中的版本；会先校验版本内需求是否全部已发生产，通过后关闭并播报到运营群。",
+  },
   "pool-edit": {
     title: "补充需求说明",
     hint: "选一条任务，填要补充的内容；会追加到 01-需求.md 末尾的「补充说明」小节。",
@@ -99,7 +105,12 @@ function taskOptions(tasks: PoolTask[], promoted: ArgFormPromoted[]) {
 }
 
 /** 生成参数卡片；数据不足时返回 undefined（调用方回退成文本用法提示） */
-export function buildArgFormCard(kind: ArgFormKind, data: ArgFormData): Record<string, unknown> | undefined {
+export function buildArgFormCard(
+  kind: ArgFormKind,
+  data: ArgFormData,
+  /** 卡片自带工作区根：回调发生在 daemon 进程里，process.cwd() 可能不是用户点卡片的地方 */
+  options: { cwd?: string } = {},
+): Record<string, unknown> | undefined {
   const meta = FORM_META[kind];
   const elements: Array<Record<string, unknown>> = [
     { tag: "markdown", content: meta.hint },
@@ -138,7 +149,8 @@ export function buildArgFormCard(kind: ArgFormKind, data: ArgFormData): Record<s
     case "version-new": {
       break;
     }
-    case "version-close": {
+    case "version-close":
+    case "version-complete": {
       const options = data.versions
         .filter((item) => item.state === "进行中")
         .slice(0, MAX_FORM_ITEMS)
@@ -204,7 +216,7 @@ export function buildArgFormCard(kind: ArgFormKind, data: ArgFormData): Record<s
     text: { tag: "plain_text", content: "执行" },
     type: "primary",
     action_type: "form_submit",
-    value: { op: "arg-form", form: kind },
+    value: { op: "arg-form", form: kind, ...(options.cwd ? { cwd: options.cwd } : {}) },
   });
 
   return {
@@ -254,6 +266,8 @@ export function buildArgFormCommand(kind: ArgFormKind, formValue: Record<string,
       return text ? `/version-new ${text}` : undefined;
     case "version-close":
       return v1 ? `/version-close ${v1}` : undefined;
+    case "version-complete":
+      return v1 ? `/version-complete ${v1}` : undefined;
     case "pool-edit":
       return v1 && text ? `/pool-edit ${v1} ${text}` : undefined;
   }

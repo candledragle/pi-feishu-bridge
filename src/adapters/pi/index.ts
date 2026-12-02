@@ -441,7 +441,12 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
         process.exit(0);
       }
     });
-    transport = new FeishuTransport(cfg, (msg) => messageHandler.handle(msg), createCardActionHandler(conversations, () => transport, scheduleService));
+    transport = new FeishuTransport(
+      cfg,
+      (msg) => messageHandler.handle(msg),
+      // 第 4 参把 bridgeStore 交给卡片回调：发版审查的会话要绑到审查群路由上，否则结论回不到群里
+      createCardActionHandler(conversations, () => transport, scheduleService, () => bridgeStore),
+    );
     const startedTransport = transport;
     try {
       // 启动期一次性初始化最容易撞上瞬时断连（ECONNRESET / socket hang up）：

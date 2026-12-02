@@ -1,0 +1,294 @@
+/**
+ * 版本发布面板卡片与版本关闭链路用例。
+ *
+ * 覆盖 TC-F-RELEASE-002-30（进度计数）、-31（卡片结构与按钮可见性）、-43（表单提交关闭版本可观测）、
+ * -44（混合批次推进：只给真正推进的需求建群）。
+ * 全部用假 transport / 假会话运行时，不连飞书。
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildCompleteCard, buildReviewPickCard, buildVersionRows, buildVersionsCard } from "../src/feishu/release-cards.ts";
+import { createCardActionHandler } from "../src/feishu/card-actions.ts";
+import { poolRootOf, runPoolCommand } from "../src/feishu/requirement-pool.ts";
+import type { FeishuTransport } from "../src/feishu/transport.ts";
+import type { ConversationRuntime } from "../src/feishu/runtime.ts";
+
+const roots: string[] = [];
+
+test.after(() => {
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true });
+});
+
+/** 造一个工作区：`<base>/知识库/需求池`，返回工作区根（卡片 value.cwd 用这个） */
+function makeWorkspace(): { cwd: string; root: string } {
+  const base = mkdtempSync(join(tmpdir(), "pi-release-cards-"));
+  roots.push(base);
+  const root = join(base, "知识库", "需求池");
+  for (const stage of ["规划中", "分析中", "开发中", "测试中", "待发布", "已发生产"]) {
+    mkdirSync(join(root, stage), { recursive: true });
+  }
+  return { cwd: base, root };
+}
+
+function addNeed(root: string, stage: string, id: string, extra: Record<string, unknown> = {}): void {
+  const dir = join(root, stage, id);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify({ id, name: `需求${id}`, stage, ...extra }), "utf8");
+}
+
+function texts(card: any): string {
+  return JSON.stringify(card);
+}
+
+function buttons(card: any): Array<{ text: string; value: Record<string, unknown> }> {
+  const out: Array<{ text: string; value: Record<string, unknown> }> = [];
+  for (const element of card.elements ?? []) {
+    for (const action of element.actions ?? []) {
+      out.push({ text: action.text?.content ?? "", value: action.value ?? {} });
+    }
+    for (const child of element.elements ?? []) {
+      if (child.tag === "button") out.push({ text: child.text?.content ?? "", value: child.value ?? {} });
+    }
+  }
+  return out;
+}
+
+test("TC-F-RELEASE-002-30/31 版本列表：进行中显示进度与「发版审查」，全部上线才出现「完成版本」", async () => {
+  const { cwd, root } = makeWorkspace();
+  writeFileSync(
+    join(root, "版本.json"),
+    JSON.stringify([
+      { name: "1.0", state: "进行中", created_at: "2026-12-01T00:00:00.000Z" },
+      { name: "0.9", state: "进行中", created_at: "2026-11-01T00:00:00.000Z" },
+      { name: "0.8", state: "已关闭", created_at: "2026-10-01T00:00:00.000Z", closed_at: "2026-10-20T00:00:00.000Z", closed_by_name: "黄智样" },
+    ]),
+    "utf8",
+  );
+  // 1.0：8 条已上线 + 3 条未上线；0.9：全上线
+  for (let i = 0; i < 8; i += 1) addNeed(root, "已发生产", `R-UP${i}`, { version: "1.0" });
+  for (let i = 0; i < 3; i += 1) addNeed(root, "待发布", `R-LATE${i}`, { version: "1.0" });
+  addNeed(root, "已发生产", "R-OLD", { version: "0.9" });
+
+  const rows = buildVersionRows(root);
+  assert.deepEqual(rows.map((row) => [row.record.name, row.total, row.pending]), [
+    ["1.0", 11, 3],
+    ["0.9", 1, 0],
+    ["0.8", 0, 0],
+  ]);
+
+  const card = buildVersionsCard({ rows, cwd, poolRoot: root }) as any;
+  const close1 = buttons(card).filter((btn) => btn.value.version === "1.0");
+  assert.deepEqual(close1.map((btn) => btn.text), ["发版审查", "完成版本"], "完成按钮一律渲染：点了才列出卡在哪条需求");
+  assert.equal(close1[1].value.op, "complete");
+  assert.notEqual(close1[1].type, "primary", "没满足条件不要做成高亮主按钮，避免误点");
+  const close09 = buttons(card).filter((btn) => btn.value.version === "0.9");
+  assert.deepEqual(close09.map((btn) => btn.text), ["发版审查", "完成版本"]);
+  assert.equal(close09[0].value.op, "review-start-card", "点「发版审查」先进勾选卡，不是直接开跑");
+  assert.equal(close09[1].value.op, "complete");
+  // 已关闭版本只读：没有任何挂在它上面的按钮，但要说明谁关的
+  assert.equal(buttons(card).filter((btn) => btn.value.version === "0.8").length, 0);
+  assert.match(texts(card), /关闭于[^"]*黄智样/);
+  assert.ok(buttons(card).every((btn) => btn.value.cwd === cwd), "卡片 value 必须带 cwd：回调里的 process.cwd() 不可信");
+});
+
+test("TC-F-RELEASE-002-31 勾选卡：七套口径可多选（不预选），提交 value 带版本与 cwd", async () => {
+  const card = buildReviewPickCard({ version: "1.0", cwd: "/tmp/ws" }) as any;
+  const raw = JSON.stringify(card);
+  assert.equal(card.header.title.content, "发版审查 · 1.0");
+  for (const name of ["体验审查", "新旧版本审查", "功能冲突审查", "发布前配置审查", "货币类型使用审查", "谷歌审核风险审查", "代码性能问题审查"]) {
+    assert.ok(raw.includes(name), `缺少口径 ${name}`);
+  }
+  const form = card.elements.find((el: any) => el.tag === "form");
+  const select = form?.elements.find((el: any) => el.name === "kinds");
+  assert.ok(select, "勾选控件要叫 kinds，回调里按这个名字取值");
+  assert.equal(select!.tag, "multi_select_static");
+  assert.equal(select!.required, false, "飞书做不到「不勾禁用提交」，只能放行后由服务端拒绝");
+  assert.equal(select!.options.length, 7);
+  const submit = buttons(card).find((btn) => btn.value.op === "review-start");
+  assert.ok(submit);
+  assert.equal(submit.value.version, "1.0");
+  assert.equal(submit.value.cwd, "/tmp/ws");
+});
+
+test("TC-F-RELEASE-002-31 版本行：判据用 canCompleteVersion，且顶部报未归属条数", async () => {
+  const { cwd, root } = makeWorkspace();
+  writeFileSync(
+    join(root, "版本.json"),
+    JSON.stringify([
+      { name: "1.3.6", state: "进行中", created_at: "2026-12-01T00:00:00.000Z" },
+      { name: "1.4.0", state: "进行中", created_at: "2026-12-01T00:00:00.000Z" },
+    ]),
+    "utf8",
+  );
+  addNeed(root, "已发生产", "R-OK", { version: "1.3.6" });
+  addNeed(root, "待发布", "R-FLOAT"); // 没 version 也没 collection：悬空待发布
+  const rows = buildVersionRows(root);
+  const row = rows.find((r) => r.record.name === "1.3.6");
+  assert.ok(row);
+  assert.equal(row!.pending, 0, "版本内确实都发生产了");
+  assert.equal(row!.canComplete, false, "悬空待发布同样阻塞，光数版本内 pending 会误放行");
+  assert.ok(row!.blockers.some((item) => item.unassigned), "阻塞清单要标出未归属那条");
+
+  const card = buildVersionsCard({ rows, cwd, poolRoot: root }) as any;
+  // 全局口径只算一次：1.3.6 / 1.4.0 两个版本行 + 唯一一条 R-FLOAT，逐行累加会数成 2 条
+  assert.match(
+    texts(card),
+    /有 1 条需求没归属任何版本（待发布 1）/,
+    "两个版本的夹具下同一条需求只能算 1 条",
+  );
+  assert.doesNotMatch(
+    texts(card),
+    /有 2 条需求没归属任何版本/,
+    "同一个 R-FLOAT 不许被两个版本行各计一次（回潮即红）",
+  );
+  const complete = buttons(card).find((btn) => btn.text === "完成版本");
+  assert.ok(complete, "「完成版本」一律渲染：不点开用户永远看不到卡在哪条需求");
+
+  const emptyRow = rows.find((r) => r.record.name === "1.4.0");
+  assert.equal(emptyRow!.canComplete, false, "空版本不能直接完成，要给 /version-complete --force 逃生门");
+});
+
+test("TC-F-RELEASE-002-31 完成确认卡：未满足条件时不出「确认完成」，只摊开阻塞项", async () => {
+  const blocked = buildCompleteCard({
+    version: "1.0",
+    cwd: "/tmp/ws",
+    total: 2,
+    canComplete: false,
+    blockers: [
+      { task: { id: "R-LATE", name: "迟到需求", stage: "待发布" } as any, unassigned: false },
+      { task: { id: "R-FLOAT", name: "悬空需求", stage: "待发布" } as any, unassigned: true },
+    ],
+  }) as any;
+  assert.equal(buttons(blocked).filter((btn) => btn.text === "确认完成").length, 0);
+  assert.match(texts(blocked), /R-LATE/);
+  assert.match(texts(blocked), /未归属任何版本/);
+
+  const ready = buildCompleteCard({ version: "1.0", cwd: "/tmp/ws", total: 0, canComplete: true, blockers: [] }) as any;
+  const confirm = buttons(ready).find((btn) => btn.text === "确认完成");
+  assert.ok(confirm, "条件满足才给点");
+  assert.equal(confirm!.value.op, "complete-confirm", "确认与「完成版本」分开，避免点一下就关无法二次确认");
+});
+
+/** 假 transport：记录消息与 chats 调用；`/chats` 命中运营&项目沟通群时返回 oc_ops */
+function fakeTransport() {
+  const calls: Array<{ url: string; method: string; data?: Record<string, unknown> }> = [];
+  const transport = {
+    async sendText(chatId: string, text: string) {
+      calls.push({ url: "/open-apis/im/v1/messages", method: "POST", data: { receive_id: chatId, content: JSON.stringify({ text }) } });
+      return { ok: true };
+    },
+    async requestApi(req: { url: string; method?: string; data?: Record<string, unknown> }) {
+      calls.push({ url: req.url, method: req.method ?? "GET", data: req.data });
+      if (req.url === "/open-apis/im/v1/chats") {
+        return { code: 0, data: { items: [{ chat_id: "oc_ops", name: "运营&项目沟通群" }], has_more: false } };
+      }
+      if (req.url === "/open-apis/im/v1/messages") return { code: 0, data: { message_id: "om_1" } };
+      return { code: 0, data: {} };
+    },
+  } as unknown as FeishuTransport;
+  return { transport, calls };
+}
+
+test("TC-F-RELEASE-002-43 表单提交关闭版本：先回执、写 closed_by、播报到运营群", async () => {
+  const { cwd, root } = makeWorkspace();
+  writeFileSync(join(root, "版本.json"), JSON.stringify([{ name: "1.0", state: "进行中", created_at: "2026-12-01T00:00:00.000Z" }]), "utf8");
+  addNeed(root, "已发生产", "R-OK", { version: "1.0" });
+  const { transport, calls } = fakeTransport();
+  const handler = createCardActionHandler(
+    {} as ConversationRuntime,
+    () => transport,
+    undefined,
+    () => undefined,
+  );
+  await handler({
+    chatId: "oc_me",
+    operatorOpenId: "ou_boss",
+    value: { op: "arg-form", form: "version-close", cwd },
+    formValue: { v1: "1.0" },
+  } as any);
+
+  // 关版本是后台任务（回调不 await），等它把回执与播报都发出来
+  const textsOf = () =>
+    calls.filter((call) => call.url === "/open-apis/im/v1/messages").map((call) => String(JSON.parse(String(call.data?.content)).text));
+  for (let i = 0; i < 200 && !textsOf().some((text) => text.startsWith("版本 1.0 已完成")); i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  const messages = textsOf();
+  assert.match(messages[0], /正在处理版本 1\.0 的关闭/, "先回执：翻目录 + 翻页找群可能要几秒");
+  assert.ok(messages.some((text) => text.startsWith('<at user_id="all">所有人</at>')), "关闭成功要播报");
+  assert.ok(messages.at(-1)?.startsWith("版本 1.0 已完成"), "回执要说清结果");
+
+  const record = (JSON.parse(readFileSync(join(root, "版本.json"), "utf8")) as any[])[0];
+  assert.equal(record.state, "已关闭");
+  assert.equal(record.closed_by, "ou_boss", "操作人要落盘，出问题才知道找谁");
+  assert.ok(record.closed_at);
+  assert.equal(poolRootOf(cwd), root, "卡片里的 cwd 必须映射到同一个池根");
+});
+
+test("TC-F-RELEASE-002-44 混合批次推进：只给真正被推进的需求建群，原地补版本的不建", async () => {
+  const { cwd, root } = makeWorkspace();
+  writeFileSync(join(root, "版本.json"), JSON.stringify([{ name: "1.0", state: "进行中", created_at: "2026-12-01T00:00:00.000Z" }]), "utf8");
+  addNeed(root, "规划中", "R-A", { version: "1.0" }); // A：真推进（规划中 → 分析中）
+  addNeed(root, "待发布", "R-B"); // B：早在待发布、只是缺版本号 → 原地补，不搬目录
+  let seen: { promoted: string[]; assigned: string[] } | undefined;
+  const reply = runPoolCommand(
+    cwd,
+    { kind: "push", ids: ["R-A", "R-B"], version: "1.0" },
+    "黄智样",
+    "ou_boss",
+    (result) => {
+      seen = result;
+    },
+  );
+  assert.match(reply, /推进|补上版本号/);
+  assert.deepEqual(seen?.promoted, ["R-A"], "只有 A 是真推进，建群只看它");
+  assert.deepEqual(seen?.assigned, ["R-B"]);
+  assert.match(readFileSync(join(root, "待发布", "R-B", "manifest.json"), "utf8"), /"version":\s*"1\.0"/, "原地补上版本号");
+  assert.match(readFileSync(join(root, "分析中", "R-A", "manifest.json"), "utf8"), /"version":\s*"1\.0"/, "真推进的那条落到分析中");
+});
+
+test("TC-F-RELEASE-002-44 建群入参用 promoteResult.promoted，不得回退成原始 ids", async () => {
+  // 静态守卫：message-handler 的 push 分支若又传原始 ids，混合批次会把老需求也建一遍群（重复播报 + 头像回退）
+  const source = readFileSync(join(import.meta.dirname, "..", "src", "feishu", "message-handler.ts"), "utf8");
+  assert.match(source, /promoteResult\.promoted/, "必须用推进结果建群");
+  assert.ok(
+    !/provisionGroupsFor\(transport, cwd, command\.command\.ids/.test(source),
+    "不许再把原始 ids 传给 provisionGroupsFor",
+  );
+});
+
+test("TC-F-RELEASE-002-45 补归属拒绝两类：已上线需求、已关闭版本，且都不写文件", async () => {
+  const { cwd, root } = makeWorkspace();
+  writeFileSync(
+    join(root, "版本.json"),
+    JSON.stringify([
+      { name: "1.0", state: "进行中", created_at: "2026-12-01T00:00:00.000Z" },
+      { name: "0.8", state: "已关闭", created_at: "2026-10-01T00:00:00.000Z", closed_at: "2026-10-20T00:00:00.000Z" },
+    ]),
+    "utf8",
+  );
+  addNeed(root, "已发生产", "R-UP"); // 已上线、version 为空
+  const before = readFileSync(join(root, "已发生产", "R-UP", "manifest.json"), "utf8");
+
+  let seen: { promoted: string[]; assigned: string[] } | undefined;
+  const reply = runPoolCommand(
+    cwd,
+    { kind: "push", ids: ["R-UP"], version: "1.0" },
+    "黄智样",
+    "ou_boss",
+    (result) => {
+      seen = result;
+    },
+  );
+  assert.deepEqual(seen?.assigned, [], "已上线的需求不许改归属");
+  assert.match(reply, /已上线，不允许改归属/);
+  assert.equal(readFileSync(join(root, "已发生产", "R-UP", "manifest.json"), "utf8"), before, "拒绝就是真的没改");
+
+  addNeed(root, "待发布", "R-NEW");
+  const closedReply = runPoolCommand(cwd, { kind: "push", ids: ["R-NEW"], version: "0.8" }, "黄智样", "ou_boss");
+  assert.match(closedReply, /关闭/);
+  assert.doesNotMatch(readFileSync(join(root, "待发布", "R-NEW", "manifest.json"), "utf8"), /"version":\s*"0\.8"/);
+});

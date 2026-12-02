@@ -22,6 +22,19 @@ export type VersionRecord = {
   state: VersionState;
   created_at: string;
   closed_at?: string;
+  /** 关闭人 open_id（版本完结功能要求可追溯，2026-12-02） */
+  closed_by?: string;
+  /** 关闭人姓名（给人看，open_id 认不出是谁） */
+  closed_by_name?: string;
+  /** 关闭原因；`--force` 关空版本时必填 */
+  closed_reason?: string;
+};
+
+/** 关闭版本时附带的追溯信息 */
+export type VersionCloseInfo = {
+  closedBy?: string;
+  closedByName?: string;
+  closedReason?: string;
 };
 
 export function versionsFile(poolRoot: string): string {
@@ -47,6 +60,10 @@ export function readVersions(poolRoot: string): VersionRecord[] {
           created_at: typeof item.created_at === "string" ? item.created_at : "",
         };
         if (typeof item.closed_at === "string") record.closed_at = item.closed_at;
+        // 新增字段必须在这里映射，否则读回即丢（readVersions 是白名单重建，不是透传）
+        if (typeof item.closed_by === "string") record.closed_by = item.closed_by;
+        if (typeof item.closed_by_name === "string") record.closed_by_name = item.closed_by_name;
+        if (typeof item.closed_reason === "string") record.closed_reason = item.closed_reason;
         return record;
       })
       .filter((x): x is VersionRecord => Boolean(x));
@@ -121,6 +138,7 @@ export function closeVersion(
   poolRoot: string,
   name: string,
   now: Date,
+  info: VersionCloseInfo = {},
 ): { ok: boolean; already?: boolean; error?: string } {
   const target = name.trim();
   if (!target) return { ok: false, error: "缺少版本号" };
@@ -130,7 +148,14 @@ export function closeVersion(
     return { ok: false, error: `没有登记过版本 ${target}；用 /version-new ${target} 先建一个。` };
   }
   if (items[index].state === "已关闭") return { ok: true, already: true };
-  items[index] = { ...items[index], state: "已关闭", closed_at: now.toISOString() };
+  items[index] = {
+    ...items[index],
+    state: "已关闭",
+    closed_at: now.toISOString(),
+    ...(info.closedBy ? { closed_by: info.closedBy } : {}),
+    ...(info.closedByName ? { closed_by_name: info.closedByName } : {}),
+    ...(info.closedReason ? { closed_reason: info.closedReason } : {}),
+  };
   writeVersionsSafe(poolRoot, items);
   debugLog("feishu.version.closed", { name: target });
   return { ok: true };

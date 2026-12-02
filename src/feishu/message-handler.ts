@@ -43,6 +43,7 @@ import {
 import { basename, dirname } from "node:path";
 import { applyGroupStageAvatar, avatarCachePath } from "./group-stage.ts";
 import { undoTaskWithNotice } from "./undo-notice.ts";
+import { completeVersionWithNotice } from "./release-complete.ts";
 import { syncFeedbackToPool } from "./feedback-intake.ts";
 import {
   buildAnnouncementText,
@@ -524,12 +525,17 @@ export class FeishuMessageHandler {
           await transport.replyText(msg.messageId, "当前工作区下没有 知识库/需求池，无法打开参数面板。");
           return true;
         }
-        const card = buildArgFormCard(command.command.form, {
-          planning: readPoolTasks(root),
-          promoted: promotedTaskList(root).map((task) => ({ id: task.id, name: task.name, stage: basename(dirname(task.dir)) })),
-          collections: readCollections(root).map((item) => ({ name: item.name, pool: item.pool })),
-          versions: readVersions(root).map((item) => ({ name: item.name, state: item.state })),
-        });
+        const card = buildArgFormCard(
+          command.command.form,
+          {
+            planning: readPoolTasks(root),
+            promoted: promotedTaskList(root).map((task) => ({ id: task.id, name: task.name, stage: basename(dirname(task.dir)) })),
+            collections: readCollections(root).map((item) => ({ name: item.name, pool: item.pool })),
+            versions: readVersions(root).map((item) => ({ name: item.name, state: item.state })),
+          },
+          // 卡片回调在 daemon 里跑，必须带上工作区根，否则会去另一个工作区找需求池
+          { cwd },
+        );
         if (!card) {
           await transport.replyText(msg.messageId, "现在没有可选项（比如还没有任务集或版本），先建一个再用。");
           return true;
@@ -568,7 +574,8 @@ export class FeishuMessageHandler {
           looseCount: tasks.filter((t) => !t.collection).length,
           // 新建任务时可下拉选任务集（可不选）
           collections: collections.map((c) => ({ name: c.name, pool: c.pool })),
-        });
+          // 带工作区根：面板上的「版本与发版审查」按钮回调时要用它定位需求池
+        }, { cwd });
         await transport.createCard(msg.chatId, card);
         return true;
       }
@@ -595,15 +602,42 @@ export class FeishuMessageHandler {
         return true;
       }
 
-      const text = runPoolCommand(cwd, command.command, requesterName, msg.senderOpenId);
+      // /version-close、/version-complete：要先判定「版本内需求全部已发生产」、关完还要播报到运营群，
+      // 都需要 transport 且是异步的，所以和 /pool-undo 一样单独走一条路径（同步版只回操作提示）
+      if (
+        command.command.kind === "version-close" ||
+        command.command.kind === "version-complete"
+      ) {
+        const text = await completeVersionWithNotice({
+          transport,
+          cwd,
+          version: command.command.version,
+          operatorOpenId: msg.senderOpenId,
+          operatorName: requesterName,
+          force: command.command.kind === "version-complete" ? command.command.force : false,
+          forceReason:
+            command.command.kind === "version-complete" && command.command.force
+              ? "对话里带 --force 关闭空版本"
+              : undefined,
+        });
+        await transport.replyText(msg.messageId, text);
+        return true;
+      }
+
+      // 建群只看**这次真推进了谁**：命令里的 ids 可能混着「早已推进、只是补版本号」的需求，
+      // 把它们也拿去建群会重发播报、把群头像退回分析中（2026-12-02 评审必改 1）
+      let promoteResult: { promoted: string[]; assigned: string[] } = { promoted: [], assigned: [] };
+      const text = runPoolCommand(cwd, command.command, requesterName, msg.senderOpenId, (r) => {
+        promoteResult = r;
+      });
       await transport.replyText(msg.messageId, text);
 
       // 推进成功后自动建群并 @所有人 说明背景（失败只补一条提示，不改变推进结果）
-      if (command.command.kind === "push") {
+      if (command.command.kind === "push" && promoteResult.promoted.length > 0) {
         const groupLines = await provisionGroupsFor(
           transport,
           cwd,
-          command.command.ids,
+          promoteResult.promoted,
           command.command.version,
           [msg.senderOpenId],
           { includeEveryone: !inGroup },

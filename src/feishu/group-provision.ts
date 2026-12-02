@@ -10,7 +10,7 @@ import type { FeishuTransport } from "./transport.ts";
 import { debugLog } from "./debug.ts";
 
 /** 群名长度上限（飞书群名 60 字，超长截名称尾巴，版本号与需求 ID 必须保得住） */
-const MAX_GROUP_NAME = 60;
+export const MAX_GROUP_NAME = 60;
 
 /** 版本号统一带 v 前缀：1.3.6 / v1.3.6 / 2026.11 都建成 `v…`，避免同一个版本在群名上一半带 v 一半不带 */
 export function versionPrefix(version: string): string {

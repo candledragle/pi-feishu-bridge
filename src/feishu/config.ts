@@ -322,6 +322,8 @@ export function loadBaseConfig(): FeishuConfig | undefined {
       cardActionWebhookPort: parsePort(env("CARD_ACTION_WEBHOOK_PORT")) ?? defaultCardActionWebhookPort(),
       cardActionWebhookPath: normalizeWebhookPath(env("CARD_ACTION_WEBHOOK_PATH")) || DEFAULT_CONFIG.cardActionWebhookPath,
       language: (env("LANGUAGE") as "zh" | "en") || DEFAULT_CONFIG.language,
+      // 版本完结播报群 chat_id（oc_ 开头）；空则按群名兜底查
+      releaseAnnounceChatId: env("RELEASE_ANNOUNCE_CHAT_ID")?.trim() || undefined,
       reactEmoji: env("REACT_EMOJI") || DEFAULT_CONFIG.reactEmoji,
       autoStart: env("AUTO_START") ? env("AUTO_START") !== "0" : DEFAULT_CONFIG.autoStart,
       parseInteractiveCards: parseBool(env("PARSE_INTERACTIVE_CARDS"), DEFAULT_CONFIG.parseInteractiveCards!),
@@ -363,6 +365,8 @@ export function loadBaseConfig(): FeishuConfig | undefined {
     cardActionWebhookPort: typeof cfg.cardActionWebhookPort === "number" ? cfg.cardActionWebhookPort : defaultCardActionWebhookPort(),
     cardActionWebhookPath: normalizeWebhookPath(cfg.cardActionWebhookPath) || DEFAULT_CONFIG.cardActionWebhookPath,
     language: cfg.language || DEFAULT_CONFIG.language,
+    // 版本完结播报群：不设默认值，缺省时按群名找（见 release-complete.ts）
+    releaseAnnounceChatId: cfg.releaseAnnounceChatId,
     reactEmoji: cfg.reactEmoji || DEFAULT_CONFIG.reactEmoji,
     autoStart: cfg.autoStart ?? DEFAULT_CONFIG.autoStart,
     parseInteractiveCards: cfg.parseInteractiveCards,
