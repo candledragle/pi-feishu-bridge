@@ -10,6 +10,7 @@ import { withRetry } from "./retry.ts";
 import { extractTextFromMsgType } from "./interactive-card.ts";
 import { FeishuCardActionWebhook } from "./card-action-webhook.ts";
 import { sendLocalImage } from "./image-send.ts";
+import { sendLocalFile } from "./file-send.ts";
 import { readFileSync } from "node:fs";
 import { syncGroupStageAvatars } from "./group-stage.ts";
 import { syncStageAnnouncements } from "./stage-announcement.ts";
@@ -702,6 +703,33 @@ export class FeishuTransport {
     debugLog("feishu.send.local_image", { chatId, filePath });
     const id = await this.apiCall("feishu.send.local_image", () =>
       sendLocalImage(this.sdkClient, { chatId }, filePath),
+    );
+    this.rememberBotOutboundMessageId(id);
+    return id;
+  }
+
+  /**
+   * 发一个本地文档到回复链上（正文写了 `[名称](/绝对/路径.md)` 时由 ReplyCard 收尾调用）。
+   * 失败不抛：文件发不出去不该让整轮回复报错。
+   */
+  async replyLocalFile(
+    messageId: string,
+    filePath: string,
+    replyInThread?: boolean,
+  ): Promise<string | undefined> {
+    debugLog("feishu.reply.local_file", { messageId, filePath, replyInThread: Boolean(replyInThread) });
+    const id = await this.apiCall("feishu.reply.local_file", () =>
+      sendLocalFile(this.sdkClient, { replyToMessageId: messageId, replyInThread }, filePath),
+    );
+    this.rememberBotOutboundMessageId(id);
+    return id;
+  }
+
+  /** 平铺发一个本地文档（不挂回复链） */
+  async sendLocalFile(chatId: string, filePath: string): Promise<string | undefined> {
+    debugLog("feishu.send.local_file", { chatId, filePath });
+    const id = await this.apiCall("feishu.send.local_file", () =>
+      sendLocalFile(this.sdkClient, { chatId }, filePath),
     );
     this.rememberBotOutboundMessageId(id);
     return id;

@@ -18,6 +18,7 @@ import { loadConfig } from "./config.ts";
 import { debugLog } from "./debug.ts";
 import { registerLiveCard, unregisterLiveCard } from "./live-cards.ts";
 import { flushLocalImages, stripLocalImageMarkdown } from "./image-send.ts";
+import { flushLocalFiles, stripLocalFileMarkdown } from "./file-send.ts";
 import { stripToolTagLeak, toolTagLeakNotice } from "./tool-tag-guard.ts";
 
 export type { ReplyCardStatus, ReplyCardFinalStatus } from "./card-builder.ts";
@@ -98,6 +99,14 @@ type ReplyCardTransport = {
   ): Promise<string | undefined>;
   /** 平铺发本地图片（话题群/无回复锚点时用） */
   sendLocalImage?(chatId: string, filePath: string): Promise<string | undefined>;
+  /** 把本地文档发到回复链上（正文写了 `[名称](/绝对/路径.md)` 时调用） */
+  replyLocalFile?(
+    messageId: string,
+    filePath: string,
+    replyInThread?: boolean,
+  ): Promise<string | undefined>;
+  /** 平铺发本地文档（话题群/无回复锚点时用） */
+  sendLocalFile?(chatId: string, filePath: string): Promise<string | undefined>;
 };
 
 /**
@@ -109,12 +118,12 @@ type ReplyCardTransport = {
  */
 function sanitizeBody(raw: string): string {
   const leak = stripToolTagLeak(raw);
-  if (leak.leaked.length === 0) return stripLocalImageMarkdown(raw);
+  if (leak.leaked.length === 0) return stripLocalFileMarkdown(stripLocalImageMarkdown(raw));
   debugLog("feishu.reply.tool_tag_leak", {
     tags: leak.leaked,
     removedChars: leak.removedChars,
   });
-  const cleaned = stripLocalImageMarkdown(leak.cleaned).trimEnd();
+  const cleaned = stripLocalFileMarkdown(stripLocalImageMarkdown(leak.cleaned)).trimEnd();
   const notice = toolTagLeakNotice(leak.leaked[0]);
   return cleaned ? `${cleaned}\n\n${notice}` : notice;
 }
@@ -458,6 +467,13 @@ export class ReplyCard implements ReplyCardSink {
       // 要靠 `![](路径)` 才能抽出本地图片。传 strip 后的文本会让它永远抽不到图
       // （2026-10-28 实测：debug.pi.log 里 feishu.reply_card.local_images 事件为 0 次，
       //  用户连续三次反馈「怎么没看到图」）。
+      body: this.body,
+      status,
+      target: { replyToMessageId, chatId, replyInThread },
+      transport: this.transport,
+    });
+    // 文档同理：靠原文里的 `[名称](路径)` 抽文件，卡片正文已降级成「（文件见下：…）」
+    await flushLocalFiles({
       body: this.body,
       status,
       target: { replyToMessageId, chatId, replyInThread },

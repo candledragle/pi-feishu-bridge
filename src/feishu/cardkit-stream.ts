@@ -6,6 +6,7 @@
  */
 import { buildCardKitCardJson, type ReplyCardStatus } from "./card-builder.ts";
 import { stripLocalImageMarkdown } from "./image-send.ts";
+import { stripLocalFileMarkdown } from "./file-send.ts";
 import { ProgressChannel } from "./progress-channel.ts";
 import { byteLength } from "./progress-note.ts";
 import { sendOversizeProgressCard } from "./oversize-progress-card.ts";
@@ -259,8 +260,8 @@ export class CardKitStream {
 
   /** 写入正文元件（全量文本）；sequence 与进度通道共享同一个递增计数器 */
   private async putContent(raw: string) {
-    // 本地图片语法必须先降级：卡片只认 image_key，传本地路径会让整张卡更新被拒（200570）
-    const text = stripLocalImageMarkdown(raw);
+    // 本地图片/文件语法必须先降级：卡片只认 image_key，传本地路径会让整张卡更新被拒（200570）
+    const text = stripLocalFileMarkdown(stripLocalImageMarkdown(raw));
     if (!this.cardId || text === this.lastSent) return;
     try {
       const t = await this.getToken();
@@ -408,7 +409,7 @@ export class CardKitStream {
     });
     const finalCard = buildCardKitCardJson({
       status: finalStatus,
-      body: stripLocalImageMarkdown(this.fullText),
+      body: stripLocalFileMarkdown(stripLocalImageMarkdown(this.fullText)),
       note,
       key: this.conversationKey,
       runId: this.runId,
