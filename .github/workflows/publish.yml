@@ -50,7 +50,17 @@ jobs:
         run: npm run check
 
       - name: 单测
-        run: npm test
+        shell: bash
+        # 失败时把关键行打成 ::error:: —— 本地复现不了的环境差异只能靠这个看清是哪条用例挂了
+        run: |
+          set -o pipefail
+          if npm test 2>&1 | tee /tmp/npm-test.log; then
+            exit 0
+          fi
+          grep -E "✖|not ok|AssertionError|Error:|expected|actual" /tmp/npm-test.log | head -40 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
+          exit 1
 
       - name: 发布到 npm（provenance 由 OIDC 签发）
         run: npm publish --provenance --access public
