@@ -29,7 +29,7 @@ import {
 import { buildPoolPanelCard, buildPoolPushCard, buildDraftIntakeCard } from "./pool-cards.ts";
 import { isDraftStale, readPoolDraft } from "./pool-draft.ts";
 import { readCollections } from "./collections.ts";
-import { readVersions } from "./versions.ts";
+import { readVersions, openVersionNames } from "./versions.ts";
 import { buildArgFormCard } from "./arg-forms.ts";
 import {
   extractMentions,
@@ -525,7 +525,7 @@ export class FeishuMessageHandler {
       if (command.command.kind === "card") {
         const root = poolRootOf(cwd);
         const tasks = root ? readPoolTasks(root) : [];
-        const card = buildPoolPushCard(tasks);
+        const card = buildPoolPushCard(tasks, openVersionNames(root));
         if (!card) {
           await transport.replyText(
             msg.messageId,

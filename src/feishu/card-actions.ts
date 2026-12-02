@@ -32,7 +32,7 @@ import { formatAllPoolList, formatPoolList, readPoolTasks } from "./requirement-
 import { ensureCollection, formatCollectionList } from "./collections.ts";
 import { createPlannedTask, poolRootOf, promoteToVersion } from "./requirement-pool.ts";
 import { provisionGroupsFor } from "./message-handler.ts";
-import { isVersionClosed } from "./versions.ts";
+import { isVersionClosed, openVersionNames } from "./versions.ts";
 import { buildArgFormCommand, isArgFormKind } from "./arg-forms.ts";
 import { parsePoolCommand, runPoolCommand } from "./requirement-pool.ts";
 import { undoTaskWithNotice } from "./undo-notice.ts";
@@ -42,6 +42,14 @@ import type { ConversationRuntime } from "./runtime.ts";
 import type { FeishuScheduleService } from "./schedule-service.ts";
 import type { FeishuTransport } from "./transport.ts";
 import type { FeishuCardAction } from "./types.ts";
+
+/** 表单字段里勾选的任务数：用来区分「用户提交了但漏选版本号」与「陌生回调」 */
+function submittedPoolTaskCount(value: unknown): number {
+  if (!value || typeof value !== "object") return 0;
+  const raw = value as Record<string, unknown>;
+  const fields = (raw.form && typeof raw.form === "object" ? raw.form : raw) as Record<string, unknown>;
+  return Array.isArray(fields.ids) ? fields.ids.filter((v) => typeof v === "string").length : 0;
+}
 
 export function createCardActionHandler(
   conversations: ConversationRuntime,
@@ -149,7 +157,7 @@ export function createCardActionHandler(
         return;
       }
       if (panelAction.op === "push-card") {
-        const card = buildPoolPushCard(readPoolTasks(root));
+        const card = buildPoolPushCard(readPoolTasks(root), openVersionNames(root));
         if (!card) {
           await transport.sendText(action.chatId, "规划中没有可推进的任务。先在面板里建一条。");
           return;
@@ -177,7 +185,19 @@ export function createCardActionHandler(
     }
 
     // 任务池「推进到版本」卡片提交：表单字段在 formValue 里（飞书 form_submit 的形态）
-    const poolPush = parsePoolPushActionValue(action.formValue ?? action.value);
+    const poolPushRaw = action.formValue ?? action.value;
+    const poolPush = parsePoolPushActionValue(poolPushRaw);
+    if (!poolPush && submittedPoolTaskCount(poolPushRaw) > 0) {
+      // 表单里版本号不是必填项（下拉预选 + 手填二者其一），两个都空时飞书不拦；
+      // 这里必须回一句可执行的话，否则用户点「确认推进」像没反应。
+      if (transport && action.chatId) {
+        await transport.sendText(
+          action.chatId,
+          "版本号必填：先在下拉里选一个已有版本，或在「新版本号」里填一个（如 1.2.0）后重新提交。",
+        );
+      }
+      return;
+    }
     if (poolPush) {
       if (!transport) return;
       const chatId = action.chatId;

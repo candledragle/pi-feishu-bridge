@@ -75,6 +75,20 @@ export function isVersionClosed(poolRoot: string, name: string): boolean {
 }
 
 /**
+ * 进行中的版本名，按登记时间从新到旧（推进卡片的下拉与预选就用它，调用方不要自己排序）。
+ * created_at 缺失的排最后；同一时间按名字升序，保证每次生成卡片的默认项稳定。
+ */
+export function openVersionNames(poolRoot: string): string[] {
+  return readVersions(poolRoot)
+    .filter((item) => item.state === "进行中")
+    .sort((a, b) => {
+      if (a.created_at !== b.created_at) return a.created_at < b.created_at ? 1 : -1;
+      return a.name.localeCompare(b.name);
+    })
+    .map((item) => item.name);
+}
+
+/**
  * 登记一个版本（已存在则原样返回）。
  * 已关闭的同名版本不允许复活：复用旧版本号是发布事故的常见来源，让用户换个名字或显式重开。
  */

@@ -17,19 +17,29 @@ export const MAX_CARD_COLLECTIONS = 20;
 /** 任务集下拉里「不归集」的占位值：飞书下拉的空值不可靠，用显式标记 */
 export const NO_COLLECTION = "__none__";
 
+/** 推进卡片里可选的已登记版本个数上限（再多下拉就点不动，且卡片有体量上限） */
+export const MAX_CARD_VERSIONS = 20;
+
 /** 版本号格式：允许 1.2.0 / v1.2 / 2026.11 这类，最长 20 字 */
 const VERSION_PATTERN = /^[A-Za-z0-9._-]{1,20}$/;
 
 export type PoolPushAction = { ids: string[]; version: string };
 
-/** 卡片提交回调的 value 解析；非法返回 undefined（回调侧要能静默忽略陌生人构造的垃圾） */
+/**
+ * 卡片提交回调的 value 解析；非法返回 undefined（回调侧要能静默忽略陌生人构造的垃圾）。
+ *
+ * 版本号有两条来源：下拉预选/选中的已有版本（version_pick）与手填的新版本号（version）。
+ * 手填的优先 —— 用户肯手打说明就是要用它，不能被下拉的默认值盖掉。
+ */
 export function parsePoolPushActionValue(value: unknown): PoolPushAction | undefined {
   if (!value || typeof value !== "object") return undefined;
   const raw = value as Record<string, unknown>;
   // form_submit 会把表单字段包在 value 里，也见过直接平铺的情况，两种都认
   const fields = (raw.form && typeof raw.form === "object" ? raw.form : raw) as Record<string, unknown>;
   const ids = Array.isArray(fields.ids) ? fields.ids.filter((v): v is string => typeof v === "string") : [];
-  const version = typeof fields.version === "string" ? fields.version.trim() : "";
+  const typed = typeof fields.version === "string" ? fields.version.trim() : "";
+  const picked = typeof fields.version_pick === "string" ? fields.version_pick.trim() : "";
+  const version = typed || picked;
   if (ids.length === 0 || !VERSION_PATTERN.test(version)) return undefined;
   return { ids: [...new Set(ids)], version };
 }
@@ -43,8 +53,11 @@ export function normalizeVersion(raw: string): string | undefined {
 /**
  * 生成推进卡片。
  * tasks 为空时不出卡片（上层改回文本提示），避免发一张点不动的空表。
+ *
+ * openVersions：已登记且「进行中」的版本名，调用方按登记时间从新到旧传进来（用 versions.ts 的 openVersionNames）；
+ * 传了就在表单里多一个下拉并预选第一个，让用户点一下就能推进，不用每次手打版本号。
  */
-export function buildPoolPushCard(tasks: PoolTask[]): object | undefined {
+export function buildPoolPushCard(tasks: PoolTask[], openVersions: string[] = []): object | undefined {
   if (tasks.length === 0) return undefined;
   const shown = tasks.slice(0, MAX_CARD_TASKS);
   const options = shown.map((t) => ({
@@ -53,6 +66,25 @@ export function buildPoolPushCard(tasks: PoolTask[]): object | undefined {
   }));
   const more =
     tasks.length > MAX_CARD_TASKS ? `\n\n仅列出前 ${MAX_CARD_TASKS} 条（共 ${tasks.length} 条），其余请用 /pool-push <需求ID...> <版本号>` : "";
+  // 版本下拉：去重后最多 MAX_CARD_VERSIONS 条，第一条是预选项（最近登记的进行中版本）
+  const versions = [...new Set(openVersions.map((v) => v.trim()).filter(Boolean))].slice(0, MAX_CARD_VERSIONS);
+  const defaultVersion = versions[0];
+  const versionPicker =
+    versions.length === 0
+      ? []
+      : [
+          {
+            tag: "select_static",
+            name: "version_pick",
+            placeholder: { tag: "plain_text", content: `选已有版本（默认 ${defaultVersion}）` },
+            // v1 卡片的预选字段就叫 initial_option；它不生效时 placeholder 也会写明默认值
+            initial_option: defaultVersion,
+            options: versions.map((name) => ({ text: { tag: "plain_text", content: name }, value: name })),
+          },
+        ];
+  const versionHint = defaultVersion
+    ? `已预选最近进行中的版本 ${defaultVersion}；要开新版本就在下面的输入框里填新的版本号（手填优先）。`
+    : "填写版本号后提交（推进时会自动登记该版本为进行中）。";
   return {
     config: { wide_screen_mode: true },
     header: {
@@ -62,8 +94,9 @@ export function buildPoolPushCard(tasks: PoolTask[]): object | undefined {
     elements: [
       {
         tag: "markdown",
-        content: `勾选要推进的${PLANNING_STAGE_DIR}任务，填写版本号后提交；推进后状态变为「分析中」并自动建群。${more}`,
+        content: `勾选要推进的${PLANNING_STAGE_DIR}任务，选定版本号后提交；推进后状态变为「分析中」并自动建群。${more}`,
       },
+      { tag: "markdown", content: versionHint },
       { tag: "hr" },
       {
         tag: "form",
@@ -76,12 +109,17 @@ export function buildPoolPushCard(tasks: PoolTask[]): object | undefined {
             required: true,
             options,
           },
+          ...versionPicker,
           {
             tag: "input",
             name: "version",
-            placeholder: { tag: "plain_text", content: "版本号，例如 1.2.0" },
+            // 非必填：选了下拉就够；但两个都空时回调侧会提示「版本号必填」，不会静默推进
+            placeholder: {
+              tag: "plain_text",
+              content: defaultVersion ? `新版本号，例如 1.2.0（留空用 ${defaultVersion}）` : "版本号，例如 1.2.0",
+            },
             max_length: 20,
-            required: true,
+            required: false,
           },
           {
             tag: "button",

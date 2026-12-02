@@ -20,7 +20,7 @@ import {
 } from "../src/feishu/requirement-pool.ts";
 import { buildStageAnnouncementText, planAnnouncements } from "../src/feishu/stage-announcement.ts";
 import { buildPoolPanelCard, parsePoolPanelActionValue, poolHelpText } from "../src/feishu/pool-cards.ts";
-import { closeVersion, ensureVersion, isVersionClosed, readVersions } from "../src/feishu/versions.ts";
+import { closeVersion, ensureVersion, isVersionClosed, openVersionNames, readVersions } from "../src/feishu/versions.ts";
 import { parseBotCommand } from "../src/feishu/messages.ts";
 
 const roots: string[] = [];
@@ -99,6 +99,18 @@ test("TC-POOL-38 版本登记：建 → 关 → 不能再建，版本清单显�
   const listed = formatVersionList(listVersions(root), readVersions(root));
   assert.ok(listed.includes("1.4.0 · 已关闭"), listed);
   assert.ok(listed.includes("1.5.0 · 进行中"), listed);
+});
+
+test("TC-POOL-95 推进卡片下拉：进行中版本按登记时间从新到旧，已关闭的不入下拉", () => {
+  const { root } = makePool();
+  // 乱序登记：后登的 1.6.0 应排第一（下拉预选它）
+  ensureVersion(root, "1.4.0", new Date("2026-12-01T10:00:00.000Z"));
+  ensureVersion(root, "1.6.0", new Date("2026-12-01T12:00:00.000Z"));
+  ensureVersion(root, "1.5.0", new Date("2026-12-01T11:00:00.000Z"));
+  ensureVersion(root, "1.3.0", new Date("2026-12-01T09:00:00.000Z"));
+  closeVersion(root, "1.3.0", new Date("2026-12-01T13:00:00.000Z"));
+  assert.deepEqual(openVersionNames(root), ["1.6.0", "1.5.0", "1.4.0"], "已关闭的版本不能出现在推进下拉里");
+  assert.deepEqual(openVersionNames(join(root, "不存在")), [], "没有登记表时按空处理");
 });
 
 test("TC-POOL-39 任务集改名：集记录与任务归属一起改，重名报错", () => {
@@ -237,7 +249,8 @@ test("TC-POOL-49 /pool-edit：无参发卡片、有参追加到 01-需求.md", (
   assert.ok(out.includes("已补充到"), out);
   const after = readFileSync(join(created.dir as string, "01-需求.md"), "utf8");
   assert.ok(after.startsWith(before.trimEnd()), "原文不能改，只能在后面追加");
-  assert.ok(after.includes("## 补充说明（2026-12-01）"), after);
+  // 日期取运行时当天（写入时用的是 new Date()），不能写死具体日期，否则隔天就红
+  assert.match(after, /## 补充说明（\d{4}-\d{2}-\d{2}）/, after);
   assert.ok(after.includes("上线范围：仅安卓"), after);
 
   // 按需求ID 也能补，且可以连着补两次

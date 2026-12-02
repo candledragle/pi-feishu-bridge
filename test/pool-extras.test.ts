@@ -6,6 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   MAX_CARD_TASKS,
+  MAX_CARD_VERSIONS,
   buildPoolPushCard,
   normalizeVersion,
   parsePoolPushActionValue,
@@ -43,6 +44,44 @@ test("TC-POOL-12 勾选卡片：表单含多选/版本号/提交按钮，且选�
   const manyForm = many.elements.find((e: any) => e.tag === "form");
   assert.equal(manyForm.elements[0].options.length, MAX_CARD_TASKS);
   assert.equal(buildPoolPushCard([]), undefined, "没有任务不该发空白卡片");
+});
+
+test("TC-POOL-96 推进卡片版本号：下拉预选最近版本、手填优先、两者都空不认", () => {
+  const form = (card: any) => card.elements.find((e: any) => e.tag === "form");
+
+  // 有进行中版本：多出一个下拉，并且预选第一个（openVersionNames 已排好序）
+  const card = buildPoolPushCard([task(1)], ["1.6.0", "1.5.0"]) as any;
+  const fields = form(card);
+  assert.deepEqual(
+    fields.elements.map((e: any) => e.name),
+    ["ids", "version_pick", "version", "submit"],
+    "下拉必须放在版本号输入框前面",
+  );
+  const picker = fields.elements[1];
+  assert.equal(picker.tag, "select_static");
+  assert.equal(picker.initial_option, "1.6.0", "默认预选最近登记的进行中版本");
+  assert.deepEqual(picker.options.map((o: any) => o.value), ["1.6.0", "1.5.0"]);
+  assert.equal(fields.elements[2].required, false, "选了下拉就不该再要求手填");
+  assert.ok(fields.elements[2].placeholder.content.includes("1.6.0"), "输入框要写明留空用哪个版本");
+
+  // 没有进行中版本：不出下拉，保持旧结构（手填必不拦，靠回调提示）
+  const noPicker = buildPoolPushCard([task(1)]) as any;
+  assert.deepEqual(form(noPicker).elements.map((e: any) => e.name), ["ids", "version", "submit"]);
+
+  // 版本名去重与上限
+  const many = buildPoolPushCard([task(1)], Array.from({ length: MAX_CARD_VERSIONS + 3 }, (_, i) => `2.0.${i}`)) as any;
+  assert.equal(form(many).elements[1].options.length, MAX_CARD_VERSIONS);
+  const dup = buildPoolPushCard([task(1)], ["1.7.0", "1.7.0"]) as any;
+  assert.equal(form(dup).elements[1].options.length, 1);
+
+  // 回调解析：手填优先，否则用下拉选中的
+  assert.deepEqual(parsePoolPushActionValue({ ids: ["R-a"], version_pick: "1.5.0" }), { ids: ["R-a"], version: "1.5.0" });
+  assert.deepEqual(parsePoolPushActionValue({ form: { ids: ["R-a"], version_pick: "1.5.0", version: " 1.6.0 " } }), {
+    ids: ["R-a"],
+    version: "1.6.0",
+  });
+  assert.equal(parsePoolPushActionValue({ ids: ["R-a"] }), undefined, "两者都空时不能猜默认值去推进");
+  assert.equal(parsePoolPushActionValue({ ids: ["R-a"], version_pick: "1.5.0", version: "bad version" }), undefined, "手填非法不回落");
 });
 
 test("TC-POOL-13 卡片回调解析：认 formValue/平铺两种形态，去重并校验版本号", () => {
