@@ -18,6 +18,7 @@ import { loadConfig } from "./config.ts";
 import { debugLog } from "./debug.ts";
 import { registerLiveCard, unregisterLiveCard } from "./live-cards.ts";
 import { flushLocalImages, stripLocalImageMarkdown } from "./image-send.ts";
+import { stripToolTagLeak, toolTagLeakNotice } from "./tool-tag-guard.ts";
 
 export type { ReplyCardStatus, ReplyCardFinalStatus } from "./card-builder.ts";
 export {
@@ -98,6 +99,25 @@ type ReplyCardTransport = {
   /** 平铺发本地图片（话题群/无回复锚点时用） */
   sendLocalImage?(chatId: string, filePath: string): Promise<string | undefined>;
 };
+
+/**
+ * 卡片正文统一入口：先剔除「工具调用报文」泄漏，再降级本地图片语法。
+ *
+ * 2026-12-02 事故：模型把 `feishu_ask` 写成了正文 XML，用户在群里看到一坨乱码，
+ * 并误以为桥接把卡片弄丢了。桥接无法从这段文字还原出真实调用（没有 askId、没有回调），
+ * 所以这里做「删掉 + 告诉用户重发」，并打 debug 日志留证据。
+ */
+function sanitizeBody(raw: string): string {
+  const leak = stripToolTagLeak(raw);
+  if (leak.leaked.length === 0) return stripLocalImageMarkdown(raw);
+  debugLog("feishu.reply.tool_tag_leak", {
+    tags: leak.leaked,
+    removedChars: leak.removedChars,
+  });
+  const cleaned = stripLocalImageMarkdown(leak.cleaned).trimEnd();
+  const notice = toolTagLeakNotice(leak.leaked[0]);
+  return cleaned ? `${cleaned}\n\n${notice}` : notice;
+}
 
 export class ReplyCard implements ReplyCardSink {
   readonly runId = randomUUID();
@@ -355,7 +375,7 @@ export class ReplyCard implements ReplyCardSink {
             runId: this.runId,
             status: "paused",
             note,
-            body: stripLocalImageMarkdown(this.body),
+            body: sanitizeBody(this.body),
             title: this.title,
           }),
         );
@@ -397,7 +417,7 @@ export class ReplyCard implements ReplyCardSink {
           runId: this.runId,
           status: "answered",
           note: this.note,
-          body: stripLocalImageMarkdown(this.body),
+          body: sanitizeBody(this.body),
           title: this.title,
         }),
       );
@@ -489,7 +509,7 @@ export class ReplyCard implements ReplyCardSink {
             runId: this.runId,
             status,
             note: status === "done" ? undefined : this.note,
-            body: stripLocalImageMarkdown(this.body),
+            body: sanitizeBody(this.body),
             title: this.title,
           }),
         );
