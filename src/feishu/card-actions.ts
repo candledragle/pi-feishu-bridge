@@ -25,11 +25,9 @@ import { handlePoolCardCallback } from "./pool-panel-callbacks.ts";
 import { createPlannedTask, poolRootOf, promoteToVersion } from "./requirement-pool.ts";
 import { provisionGroupsFor } from "./provision-groups.ts";
 import { isVersionClosed } from "./versions.ts";
-import { buildArgFormCommand, isArgFormKind } from "./arg-forms.ts";
-import { pageOfForm } from "./pool-panel-types.ts";
+import { isArgFormKind } from "./arg-forms.ts";
+import { readArgFormActionValue, submitArgForm } from "./pool-arg-form-submit.ts";
 import { readPoolIntentForm } from "./nl-pool-intent.ts";
-import { parsePoolCommand, runPoolCommand } from "./requirement-pool.ts";
-import { undoTaskWithNotice } from "./undo-notice.ts";
 import {
   buildCompleteCard,
   buildReviewPickCard,
@@ -38,7 +36,7 @@ import {
   isReviewStartCardValue,
   parseReleaseActionValue,
 } from "./release-cards.ts";
-import { completeVersion, completeVersionWithNotice, formatCompleteReply } from "./release-complete.ts";
+import { completeVersion, formatCompleteReply } from "./release-complete.ts";
 import { parseReviewSelection } from "./release-review.ts";
 import { formatReviewSuiteReply, runVersionReview, type ScheduledRouteBinder } from "./release-review-runner.ts";
 import { canCompleteVersion, completionBlockers } from "./release-tasks.ts";
@@ -74,111 +72,11 @@ export function createCardActionHandler(
     }
 
     // 参数表单卡片：命令缺参数时单独发的那张，或面板里的表单子视图（value.panel === true）。
-    // 两条路径共用同一套「表单值 → 等价命令文本」还原逻辑，区别只在结果去哪：
-    // 独立卡回文本（原行为）；面板内表单把结果刷回面板卡片，不再另发消息。
-    const argFormValue = action.value as { op?: string; form?: string; panel?: boolean; cwd?: string } | undefined;
-    if (argFormValue?.op === "arg-form" && typeof argFormValue.form === "string" && isArgFormKind(argFormValue.form)) {
-      if (!transport) return;
-      const formKind = argFormValue.form;
-      // 卡片自带工作区根（arg-forms 写在 value.cwd 上）：不能拿 daemon 的 process.cwd()
-      const formCwd = argFormValue.cwd || process.cwd();
-      const panelMode = argFormValue.panel === true;
-      const panelRoot = panelMode ? poolRootOf(formCwd) : undefined;
-      const panelPage = pageOfForm(formKind);
-      const commandText = buildArgFormCommand(formKind, action.formValue as Record<string, unknown> | undefined);
-      const parsed = commandText ? parsePoolCommand(commandText) : undefined;
-      if (!commandText || !parsed) {
-        // 面板模式要把人留在表单里（输入清空是飞书卡片固有行为），不能只回一句文字
-        if (panelRoot) {
-          return renderPoolPanel(panelRoot, {
-            formKind,
-            cwd: formCwd,
-            notice: { level: "error", content: "参数不完整，没有执行。重新填写后点「执行」；要换表单点下面的「← 返回」。" },
-          });
-        }
-        await transport.sendText(action.chatId, "参数不完整，没有执行。请重新发命令再选一次。");
-        return;
-      }
-      const requesterName = await resolveUserName(action.operatorOpenId ?? "", loadConfig());
-      // 关闭版本要校验「全部已发生产」并播报到运营群：与文本命令走同一条异步路径
-      if (parsed.kind === "version-close" || parsed.kind === "version-complete") {
-        const version = parsed.version;
-        const runClose = () =>
-          completeVersionWithNotice({
-            transport,
-            cwd: formCwd,
-            version,
-            operatorOpenId: action.operatorOpenId,
-            operatorName: requesterName,
-            force: parsed.kind === "version-complete" ? parsed.force : false,
-            forceReason:
-              parsed.kind === "version-complete" && parsed.force ? "表单提交带 --force 关闭空版本" : undefined,
-          });
-        // 面板模式：先把卡刷成「处理中」，跑完再 patch 回同一张卡。
-        // 关版本要翻目录、可能翻页找播报群，等它完成会顶到飞书回调超时。
-        if (panelRoot) {
-          void runClose()
-            .then((text) =>
-              transport.updateCard(
-                action.messageId,
-                renderPoolPanel(panelRoot, {
-                  page: panelPage,
-                  cwd: formCwd,
-                  view: { title: `版本 ${version} 关闭结果`, content: text },
-                }),
-              ),
-            )
-            .catch((error: unknown) => {
-              const message = error instanceof Error ? error.message : String(error);
-              debugLog("feishu.release.arg_form_complete_failed", { version, error: message });
-              return transport.updateCard(
-                action.messageId,
-                renderPoolPanel(panelRoot, {
-                  page: panelPage,
-                  cwd: formCwd,
-                  notice: { level: "error", content: `关闭版本 ${version} 失败：${message}` },
-                }),
-              );
-            });
-          debugLog("feishu.release.arg_form_complete", { version, panel: true });
-          return renderPoolPanel(panelRoot, {
-            page: panelPage,
-            cwd: formCwd,
-            notice: {
-              level: "info",
-              content: `正在关闭版本 ${version}，完成后结果刷新在这张卡片里，并播报到运营群。`,
-            },
-          });
-        }
-        // 先回执再跑：慢的时候用户会以为按钮没生效。后台跑不 await：卡片回调同步返回。
-        await transport.sendText(action.chatId, `正在处理版本 ${version} 的关闭，完成后会在这里回执并播报到运营群。`);
-        void runClose()
-          .then((text) => transport.sendText(action.chatId ?? "", text))
-          .catch((error: unknown) => {
-            const message = error instanceof Error ? error.message : String(error);
-            debugLog("feishu.release.arg_form_complete_failed", { version, error: message });
-            return transport.sendText(action.chatId ?? "", `关闭版本 ${version} 失败：${message}`);
-          });
-        debugLog("feishu.release.arg_form_complete", { version });
-        return;
-      }
-      // 撤销要顺带处理群（头像回退 + 群内说明），走专用异步路径
-      const reply =
-        parsed.kind === "undo"
-          ? await undoTaskWithNotice(transport, formCwd, parsed.ref)
-          : runPoolCommand(formCwd, parsed, requesterName, action.operatorOpenId);
-      if (panelRoot) {
-        return renderPoolPanel(panelRoot, {
-          page: panelPage,
-          cwd: formCwd,
-          view: { title: "执行结果", content: reply },
-          notice: { level: "success", content: "已执行，操作清单点「任务 / 版本 / 任务集」随时回看。" },
-        });
-      }
-      // 独立表单卡：表单里也可能触发「推进」这类需要建群的命令，这里只回文本，群由推进卡片那条路径创建
-      await transport.sendText(action.chatId, reply);
-      debugLog("feishu.pool.arg_form", { form: formKind, command: commandText });
-      return;
+    // 处理逻辑抽到 pool-arg-form-submit.ts（本文件已到 500 行硬上限，加功能前必须先拆）：
+    // 两条路径共用同一套「表单值 → 等价命令文本」还原逻辑，区别只在结果去哪。
+    const argFormValue = readArgFormActionValue(action.value);
+    if (argFormValue && isArgFormKind(argFormValue.form) && transport) {
+      return submitArgForm({ action, transport, formKind: argFormValue.form, argFormValue });
     }
 
     // 版本发布面板：看版本 → 发版审查（勾口径）/ 完成版本。卡片自带 cwd，全部按它操作。
