@@ -54,7 +54,9 @@ export type PoolPanelAction =
   /** 打开参数表单（子视图）：同一时刻只渲染一个表单 */
   | { op: "form"; kind: PoolPanelFormKind }
   /** pool 缺省 = 两个池一起看（跨池筛选）；page 决定执行完停在哪一页 */
-  | { op: "list"; pool?: "临时池" | "版本池"; page?: PoolPanelPage }
+  | { op: "list"; pool?: "临时池" | "版本池"; page?: PoolPanelPage; /** 清单分页起点（0 起），缺省第一页 */ offset?: number }
+  /** 单个任务推进：清单里每行任务右侧的快捷按钮，点了直接换出已勾好该任务的推进卡 */
+  | { op: "push-one"; id: string }
   | { op: "push-card" }
   /** 命令说明：并入设置页，不再单独发一条长消息 */
   | { op: "help" }
@@ -67,14 +69,30 @@ export type PoolPanelAction =
   | { op: "draft-open" };
 
 /**
+ * 结果区里的一块内容：
+ * - `text`：一段 markdown（分组标题 / 分页提示 / 空清单提示）
+ * - `task`：一行任务，右边带「推进到版本」快捷按钮
+ * - `buttons`：一排按钮（清单翻页）
+ *
+ * 为什么不用一大段 markdown：markdown 里塞不了按钮，而清单的诉求正是「每条任务一个按钮」
+ * （2026-12-03 用户要求）。
+ */
+export type PoolPanelViewItem =
+  | { kind: "text"; content: string }
+  | { kind: "task"; id: string; text: string; buttonLabel?: string }
+  | { kind: "buttons"; buttons: Array<{ label: string; action: Record<string, unknown> }> };
+
+/**
  * 面板里的一块结果区（点按钮后就地展示，不再单独发一条消息）。
  * 标题与正文都是 markdown 纯文本，由调用方组装（卡片本身不查数据）。
  */
 export type PoolPanelView = {
   /** 折叠面板标题，如「临时池（3 条）」 */
   title: string;
-  /** 正文（markdown） */
+  /** 正文（markdown）；给了 items 时正文只用于兜底，正常不展示 */
   content: string;
+  /** 结构化内容（任务清单用：一行一个任务 + 快捷按钮）；有就优先于 content */
+  items?: PoolPanelViewItem[];
 };
 
 /** 面板顶部的一次性结果提示（建任务成功/失败等） */

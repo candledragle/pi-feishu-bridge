@@ -22,6 +22,7 @@ import {
   type PoolPanelPage,
   type PoolPanelStats,
   type PoolPanelView,
+  type PoolPanelViewItem,
 } from "./pool-panel-types.ts";
 import { isArgFormKind } from "./arg-forms.ts";
 
@@ -34,6 +35,7 @@ export type {
   PoolPanelPage,
   PoolPanelStats,
   PoolPanelView,
+  PoolPanelViewItem,
 };
 
 export type { PanelFormRender };
@@ -151,9 +153,17 @@ export function parsePoolPanelActionValue(
   if (op === "list") {
     // 不带 pool = 看两个池（跨池筛选）；带了就只看那一个
     const page = pageOf(raw.page);
+    // 分页起点：客户端传回来的值不可信，只认非负整数
+    const offset =
+      typeof raw.offset === "number" && Number.isInteger(raw.offset) && raw.offset > 0 ? raw.offset : undefined;
     return raw.pool === undefined
-      ? { op: "list", ...(page ? { page } : {}) }
-      : { op: "list", pool: poolOf(raw.pool), ...(page ? { page } : {}) };
+      ? { op: "list", ...(page ? { page } : {}), ...(offset ? { offset } : {}) }
+      : { op: "list", pool: poolOf(raw.pool), ...(page ? { page } : {}), ...(offset ? { offset } : {}) };
+  }
+  if (op === "push-one") {
+    // 任务清单每行的快捷按钮：id 为空直接不认，不要换出一张什么都没勾的推进卡
+    const id = typeof raw.id === "string" ? raw.id.trim() : "";
+    return id ? { op: "push-one", id } : undefined;
   }
   if (op === "collections") return { op: "collections" };
   if (op === "collection-new") {

@@ -1,0 +1,171 @@
+/**
+ * 任务清单的「每行一个推进按钮」与分页（2026-12-03 用户要求）：
+ * 看全部任务 / 看某个池的任务时，每条任务右侧要有「推进到版本」按钮，
+ * 点了直接换出已勾好这条任务的推进卡，不用再去多选里翻。
+ *
+ * 只测纯逻辑与磁盘读写，不联网。
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createPlannedTask, readPoolTasks } from "../src/feishu/requirement-pool.ts";
+import { LIST_PAGE_SIZE, handlePoolPanelAction } from "../src/feishu/pool-panel-actions.ts";
+import { parsePoolPanelActionValue } from "../src/feishu/pool-panel-card.ts";
+
+const roots: string[] = [];
+
+/** 建一个只有 规划中/ 的需求池（`<base>/知识库/需求池`，panelRootOf 按这个形态找），并塞 count 条任务 */
+function makePoolWithTasks(count: number): string {
+  const base = mkdtempSync(join(tmpdir(), "pi-panel-list-"));
+  roots.push(base);
+  const root = join(base, "知识库", "需求池");
+  for (const stage of ["规划中", "分析中", "开发中", "测试中", "待发布"]) {
+    mkdirSync(join(root, stage), { recursive: true });
+  }
+  for (let i = 1; i <= count; i += 1) {
+    const created = createPlannedTask(root, {
+      desc: `任务${String(i).padStart(2, "0")}`,
+      pool: i % 2 === 0 ? "版本池" : "临时池",
+      collection: "",
+      requester: "ou_x",
+      requesterName: "测试",
+      now: new Date("2026-12-02T03:00:00.000Z"),
+    });
+    assert.ok(created.ok, created.error);
+  }
+  return root;
+}
+
+/** 取卡片里的折叠面板（清单结果区） */
+function panelOf(card: any): any {
+  const panel = (card.body.elements as any[]).find((el: any) => el.tag === "collapsible_panel");
+  assert.ok(panel, "清单必须放在折叠面板里");
+  return panel;
+}
+
+/** 取面板里的任务行（结构：column_set → [文本列, 按钮列]） */
+function taskRowsOf(panel: any): any[] {
+  return (panel.elements as any[]).filter(
+    (el: any) => el.tag === "column_set" && el.columns?.[1]?.elements?.[0]?.behaviors?.[0]?.value?.op === "push-one",
+  );
+}
+
+/** root 是 `<base>/知识库/需求池`，卡片回调只认工作区根，所以 cwd 取它上两级 */
+function workspaceOf(root: string): string {
+  return join(root, "..", "..");
+}
+
+async function listPanel(root: string, panelAction: any): Promise<any> {
+  return (await handlePoolPanelAction({
+    action: { messageId: "om_x", chatId: "oc_x", operatorOpenId: "ou_x", value: { op: "list" } } as any,
+    panelAction,
+    cwd: workspaceOf(root),
+  })) as any;
+}
+
+test.after(() => {
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true });
+});
+
+test("TC-POOL-97 清单每行带「推进到版本」按钮，回调只认合法的任务ID", async () => {
+  const root = makePoolWithTasks(2);
+  const card = await listPanel(root, parsePoolPanelActionValue({ op: "list" })!);
+  const panel = panelOf(card);
+  const rows = taskRowsOf(panel);
+  assert.equal(rows.length, 2, "每条任务一行按钮");
+  for (const row of rows) {
+    const button = row.columns[1].elements[0];
+    assert.equal(button.text.content, "推进到版本");
+    assert.ok(String(row.columns[0].elements[0].content).match(/^\d+\. R-/), "行首是序号 + 需求ID");
+  }
+  // 行上的按钮带任务ID，且ID 必须真存在于规划中
+  const ids = readPoolTasks(root).map((t) => t.id);
+  assert.deepEqual(
+    rows.map((row) => row.columns[1].elements[0].behaviors[0].value.id).sort(),
+    [...ids].sort(),
+  );
+
+  // 回调解析：id 去空格后认；空 id 直接不认（否则会换出一张什么都没勾的推进卡）
+  assert.deepEqual(parsePoolPanelActionValue({ op: "push-one", id: " R-1 " }), { op: "push-one", id: "R-1" });
+  assert.equal(parsePoolPanelActionValue({ op: "push-one", id: "   " }), undefined);
+  assert.equal(parsePoolPanelActionValue({ op: "push-one" }), undefined);
+});
+
+test("TC-POOL-98 点行内按钮直接换出已勾好该任务的推进卡；任务已不在规划中要给提示", async () => {
+  const root = makePoolWithTasks(2);
+  const target = readPoolTasks(root)[1];
+  const card = (await handlePoolPanelAction({
+    action: { messageId: "om_x", chatId: "oc_x", operatorOpenId: "ou_x", value: { op: "push-one" } } as any,
+    panelAction: parsePoolPanelActionValue({ op: "push-one", id: target.id })!,
+    cwd: workspaceOf(root),
+  })) as any;
+  assert.equal(card.header.title.content, "推进任务到版本");
+  const form = (card.body.elements as any[]).find((el: any) => el.tag === "form");
+  const select = form.elements.find((el: any) => el.name === "ids");
+  assert.deepEqual(select.selected_values, [target.id], "必须默认勾上点的那条任务");
+  assert.ok(
+    JSON.stringify(card.body.elements).includes("已自动勾选"),
+    "说明里要写明已勾好哪条（多选收起时看不出来）",
+  );
+  // 预选的任务排在选项最前面，任务多到截断时也不会掉出去
+  assert.equal(select.options[0].value, target.id);
+
+  // 任务已被推进/撤销：给错误提示，不要弹一张空勾选的卡
+  const stale = (await handlePoolPanelAction({
+    action: { messageId: "om_x", chatId: "oc_x", operatorOpenId: "ou_x", value: { op: "push-one" } } as any,
+    panelAction: { op: "push-one", id: "R-20260101-不存在" },
+    cwd: workspaceOf(root),
+  })) as any;
+  const notice = (stale.body.elements as any[])[1];
+  assert.ok(String(notice.content).includes("已不在规划中"), String(notice.content));
+});
+
+test("TC-POOL-99 任务清单分页：每页 15 条、序号仍按全量清单算", async () => {
+  const total = LIST_PAGE_SIZE + 3;
+  const root = makePoolWithTasks(total);
+
+  // 第 1 页：15 行 + 页码提示 + 「下一页」，没有「上一页」
+  const first = await listPanel(root, parsePoolPanelActionValue({ op: "list" })!);
+  const panel = panelOf(first);
+  assert.equal(taskRowsOf(panel).length, LIST_PAGE_SIZE);
+  const pageText = (panel.elements as any[]).find(
+    (el: any) => el.tag === "markdown" && String(el.content).includes("第 1/2 页"),
+  );
+  assert.ok(pageText, "要有页码提示");
+  const navOf = (el: any): any[] => el.columns.map((col: any) => col.elements[0]);
+  const navRows = (panel.elements as any[]).filter((el: any) => el.tag === "column_set").filter((el: any) => {
+    const labels = navOf(el).map((btn: any) => String(btn.text?.content ?? ""));
+    return labels.includes("下一页 →");
+  });
+  assert.equal(navRows.length, 1, "第 1 页要给「下一页」");
+  assert.equal(navOf(navRows[0]).length, 1, "第 1 页没有「上一页」");
+  assert.equal(navOf(navRows[0])[0].behaviors[0].value.offset, LIST_PAGE_SIZE);
+
+  // 第 2 页：3 行 + 「上一页」，序号接着全量清单往下排（不是从 1 重来）
+  const second = await listPanel(root, parsePoolPanelActionValue({ op: "list", offset: LIST_PAGE_SIZE })!);
+  const panel2 = panelOf(second);
+  const rows2 = taskRowsOf(panel2);
+  assert.equal(rows2.length, total - LIST_PAGE_SIZE);
+  const all = readPoolTasks(root);
+  for (const row of rows2) {
+    const id = row.columns[1].elements[0].behaviors[0].value.id;
+    const expected = `${all.findIndex((t) => t.id === id) + 1}.`;
+    assert.ok(String(row.columns[0].elements[0].content).startsWith(expected), "序号取全量清单位置");
+  }
+  // 任务行没有 behaviors，取按钮值时要过滤（否则读到 markdown 元素会抛错）
+  const buttonValues = (panel2.elements as any[])
+    .filter((el: any) => el.tag === "column_set")
+    .flatMap((el: any) => (el.columns as any[]).flatMap((col: any) => col.elements))
+    .map((el: any) => el?.behaviors?.[0]?.value)
+    .filter(Boolean);
+  assert.ok(
+    buttonValues.some((value: any) => value.op === "list" && value.offset === 0),
+    "第 2 页要给「上一页」并回到 offset 0",
+  );
+
+  // 越界 offset 收敛到最后一页，不能出现空白清单
+  const beyond = await listPanel(root, { op: "list", offset: 999 });
+  assert.equal(taskRowsOf(panelOf(beyond)).length, total - LIST_PAGE_SIZE);
+});

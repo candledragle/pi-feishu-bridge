@@ -5,7 +5,12 @@
  * 已不支持交互模块相关属性，可直接将按钮放置于 elements 中」），所以一整行按钮用
  * `column_set` + 加权列铺满，而不是 v1 的 `action.actions`。
  */
-import { NOTICE_ICON, type PoolPanelNotice, type PoolPanelView } from "./pool-panel-types.ts";
+import {
+  NOTICE_ICON,
+  type PoolPanelNotice,
+  type PoolPanelView,
+  type PoolPanelViewItem,
+} from "./pool-panel-types.ts";
 
 /**
  * 结果区正文字符上限：清单/命令说明都是 markdown 单元，整卡有体积限制，
@@ -46,12 +51,53 @@ export function buttonRow(buttons: Array<Record<string, unknown>>): Record<strin
   };
 }
 
+/** 一段 markdown（超长截断并留提示，避免整卡超限发不出去） */
+function markdownItem(content: string): Record<string, unknown> {
+  const text =
+    content.length > MAX_VIEW_CHARS
+      ? `${content.slice(0, MAX_VIEW_CHARS)}\n\n> 内容过长已截断，完整结果请用对应的斜杠命令查看。`
+      : content;
+  return { tag: "markdown", content: text || "（暂无内容）" };
+}
+
+/**
+ * 一行任务：左边文字、右边一个「推进到版本」小按钮。
+ * 用 column_set 而不是 action 容器：2.0 已不支持 action，按钮必须直接放在列里。
+ */
+function taskItemRow(item: Extract<PoolPanelViewItem, { kind: "task" }>): Record<string, unknown> {
+  return {
+    tag: "column_set",
+    flex_mode: "none",
+    background_style: "default",
+    columns: [
+      {
+        tag: "column",
+        width: "weighted",
+        weight: 5,
+        vertical_align: "center",
+        elements: [{ tag: "markdown", content: item.text }],
+      },
+      {
+        tag: "column",
+        width: "auto",
+        vertical_align: "center",
+        elements: [panelButton(item.buttonLabel ?? "推进到版本", { op: "push-one", id: item.id })],
+      },
+    ],
+  };
+}
+
+/** 结构化内容 → 卡片元素（文本 / 任务行 / 按钮排） */
+function viewItemElements(items: PoolPanelViewItem[]): Array<Record<string, unknown>> {
+  return items.map((item) => {
+    if (item.kind === "text") return markdownItem(item.content);
+    if (item.kind === "buttons") return buttonRow(item.buttons.map((b) => panelButton(b.label, b.action)));
+    return taskItemRow(item);
+  });
+}
+
 /** 结果区：默认展开的折叠面板，用户可收起把表单让回视口 */
 export function viewPanel(view: PoolPanelView): Record<string, unknown> {
-  const content =
-    view.content.length > MAX_VIEW_CHARS
-      ? `${view.content.slice(0, MAX_VIEW_CHARS)}\n\n> 内容过长已截断，完整结果请用对应的斜杠命令查看。`
-      : view.content;
   return {
     tag: "collapsible_panel",
     element_id: "pool_panel_view",
@@ -62,7 +108,8 @@ export function viewPanel(view: PoolPanelView): Record<string, unknown> {
       icon_position: "right",
       icon_expanded_angle: -180,
     },
-    elements: [{ tag: "markdown", content: content || "（暂无内容）" }],
+    elements:
+      view.items && view.items.length > 0 ? viewItemElements(view.items) : [markdownItem(view.content)],
   };
 }
 

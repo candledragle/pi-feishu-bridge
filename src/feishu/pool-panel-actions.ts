@@ -16,11 +16,10 @@ import { ensureCollection, formatCollectionList, readCollections } from "./colle
 import type { ArgFormData } from "./arg-forms.ts";
 import {
   createPlannedTask,
-  formatAllPoolList,
-  formatPoolList,
   poolRootOf,
   promotedTaskList,
   readPoolTasks,
+  type PoolTask,
 } from "./requirement-pool.ts";
 import { buildDraftIntakeCard, buildPoolPushCard, poolHelpText } from "./pool-cards.ts";
 import { isDraftStale, readPoolDraft } from "./pool-draft.ts";
@@ -32,11 +31,26 @@ import {
   type PoolPanelPage,
   type PoolPanelStats,
   type PoolPanelView,
+  type PoolPanelViewItem,
 } from "./pool-panel-card.ts";
 import { pageOfForm } from "./pool-panel-types.ts";
 import { openVersionNames, readVersions } from "./versions.ts";
 import { resolveUserName } from "./user-name.ts";
 import type { FeishuCardAction } from "./types.ts";
+
+/**
+ * 任务清单每页条数：卡片 2.0 单卡上限 200 个元素，一行任务占 5 个（行容器 + 两列 + 文本 + 按钮），
+ * 一页 15 行 75 个，加上统计/提示/翻页与返回按钮仍宽裕。
+ */
+export const LIST_PAGE_SIZE = 15;
+
+/** 一行任务的文字：序号 + 需求ID + 名称 + 池（跨池时）/版本/任务集 */
+function taskRowText(index: number, task: PoolTask, showPool: boolean): string {
+  const pool = showPool ? ` · ${task.pool}` : "";
+  const version = task.version ? ` · ${task.version}` : "";
+  const collection = task.collection ? ` · ${task.collection}` : " · 未归集";
+  return `${index}. ${task.id} · ${task.name}${pool}${version}${collection}`;
+}
 
 /** 现算面板统计（卡片本身不读盘） */
 export function readPoolPanelStats(root: string): PoolPanelStats {
@@ -133,14 +147,48 @@ export async function handlePoolPanelAction(input: {
 
   if (panelAction.op === "list") {
     // 不带 pool = 两个池一起看（跨池筛选）
-    const tasks = readPoolTasks(root);
-    const view = panelAction.pool
-      ? {
-          title: `${panelAction.pool}清单（${tasks.filter((t) => t.pool === panelAction.pool).length} 条）`,
-          content: formatPoolList(panelAction.pool, tasks.filter((t) => t.pool === panelAction.pool), root),
-        }
-      : { title: `全部任务（${tasks.length} 条）`, content: formatAllPoolList(tasks) };
-    return renderPoolPanel(root, { page: panelAction.page ?? "tasks", view, cwd: input.cwd });
+    const all = readPoolTasks(root);
+    const tasks = panelAction.pool ? all.filter((t) => t.pool === panelAction.pool) : all;
+    const totalPages = Math.max(1, Math.ceil(tasks.length / LIST_PAGE_SIZE));
+    const offset = Math.min(Math.max(0, panelAction.offset ?? 0), (totalPages - 1) * LIST_PAGE_SIZE);
+    const pageTasks = tasks.slice(offset, offset + LIST_PAGE_SIZE);
+    const items: PoolPanelViewItem[] = [];
+    if (pageTasks.length === 0) {
+      items.push({
+        kind: "text",
+        content: panelAction.pool
+          ? `${panelAction.pool} · 暂无任务。\n${formatCollectionList(root, [])}`
+          : "规划中还没有任务。点「＋新建任务」建一条。",
+      });
+    } else {
+      for (const task of pageTasks) {
+        // 序号取「规划中全量清单」里的位置（不是页内序号）：/pool-push 3 认的就是这个序号
+        items.push({ kind: "task", id: task.id, text: taskRowText(all.indexOf(task) + 1, task, !panelAction.pool) });
+      }
+    }
+    if (totalPages > 1) {
+      const page = Math.floor(offset / LIST_PAGE_SIZE) + 1;
+      items.push({ kind: "text", content: `第 ${page}/${totalPages} 页 · 共 ${tasks.length} 条（每页 ${LIST_PAGE_SIZE} 条）` });
+      const jump = (nextOffset: number): Record<string, unknown> => ({
+        op: "list",
+        ...(panelAction.pool ? { pool: panelAction.pool } : {}),
+        page: panelAction.page ?? "tasks",
+        offset: nextOffset,
+      });
+      const buttons: Array<{ label: string; action: Record<string, unknown> }> = [];
+      if (offset > 0) buttons.push({ label: "← 上一页", action: jump(Math.max(0, offset - LIST_PAGE_SIZE)) });
+      if (offset + LIST_PAGE_SIZE < tasks.length)
+        buttons.push({ label: "下一页 →", action: jump(offset + LIST_PAGE_SIZE) });
+      if (buttons.length > 0) items.push({ kind: "buttons", buttons });
+    }
+    const title = panelAction.pool
+      ? `${panelAction.pool}清单（${tasks.length} 条）`
+      : `全部任务（${tasks.length} 条）`;
+    return renderPoolPanel(root, {
+      page: panelAction.page ?? "tasks",
+      view: { title, content: "", items },
+      cwd: input.cwd,
+    });
   }
 
   if (panelAction.op === "collections") {
@@ -175,6 +223,32 @@ export async function handlePoolPanelAction(input: {
       : { level: "error", content: `建任务集失败：${created.error}` };
     debugLog("feishu.pool.panel_collection_new", { ok: created.ok, created: created.created });
     return renderPoolPanel(root, { page: "collections", notice, cwd: input.cwd });
+  }
+
+  if (panelAction.op === "push-one") {
+    // 清单里每行的快捷按钮：直接换出已勾好该任务的推进卡，省掉「先找任务再勾」
+    const tasks = readPoolTasks(root);
+    const target = tasks.find((t) => t.id === panelAction.id);
+    if (!target) {
+      return renderPoolPanel(root, {
+        page: "tasks",
+        notice: {
+          level: "error",
+          content: `任务 ${panelAction.id} 已不在规划中（可能已被推进或撤销），刷新清单后再试。`,
+        },
+        cwd: input.cwd,
+      });
+    }
+    const card = buildPoolPushCard(tasks, openVersionNames(root), [target.id]);
+    if (!card) {
+      return renderPoolPanel(root, {
+        page: "tasks",
+        notice: { level: "info", content: "规划中没有可推进的任务，先点「＋新建任务」建一条。" },
+        cwd: input.cwd,
+      });
+    }
+    debugLog("feishu.pool.panel_push_one", { id: target.id });
+    return card as Record<string, unknown>;
   }
 
   if (panelAction.op === "push-card") {

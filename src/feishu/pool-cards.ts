@@ -56,16 +56,35 @@ export function normalizeVersion(raw: string): string | undefined {
  *
  * openVersions：已登记且「进行中」的版本名，调用方按登记时间从新到旧传进来（用 versions.ts 的 openVersionNames）；
  * 传了就在表单里多一个下拉并预选第一个，让用户点一下就能推进，不用每次手打版本号。
+ *
+ * preselectedIds：要默认勾上的任务（任务清单每行的「推进到版本」快捷按钮用）。
+ * 被预选的任务会排到选项最前面 —— 否则任务超过 MAX_CARD_TASKS 时，
+ * 它的选项被截掉，就会出现「点了按钮弹出卡片却没勾上」的鬼打墙。
  */
-export function buildPoolPushCard(tasks: PoolTask[], openVersions: string[] = []): object | undefined {
+export function buildPoolPushCard(
+  tasks: PoolTask[],
+  openVersions: string[] = [],
+  preselectedIds: string[] = [],
+): object | undefined {
   if (tasks.length === 0) return undefined;
-  const shown = tasks.slice(0, MAX_CARD_TASKS);
+  const preselected = [...new Set(preselectedIds.map((id) => id.trim()).filter(Boolean))];
+  const preselectedSet = new Set(preselected);
+  const ordered = [
+    ...tasks.filter((t) => preselectedSet.has(t.id)),
+    ...tasks.filter((t) => !preselectedSet.has(t.id)),
+  ];
+  const shown = ordered.slice(0, MAX_CARD_TASKS);
   const options = shown.map((t) => ({
     text: { tag: "plain_text", content: `${t.id} · ${t.name}（${t.pool}）` },
     value: t.id,
   }));
+  // 只保留真在选项里的预选值：飞书对不存在的 selected_values 会直接报错整卡发不出去
+  const selectedValues = preselected.filter((id) => shown.some((t) => t.id === id));
   const more =
     tasks.length > MAX_CARD_TASKS ? `\n\n仅列出前 ${MAX_CARD_TASKS} 条（共 ${tasks.length} 条），其余请用 /pool-push <需求ID...> <版本号>` : "";
+  // 预选了具体任务时把「已勾好哪条」写在说明里：多选控件在折叠状态下不一定能看出已选项
+  const preselectedHint =
+    selectedValues.length > 0 ? `\n\n已自动勾选：${selectedValues.join("、")}（可继续多选）` : "";
   // 版本下拉：去重后最多 MAX_CARD_VERSIONS 条，第一条是预选项（最近登记的进行中版本）
   const versions = [...new Set(openVersions.map((v) => v.trim()).filter(Boolean))].slice(0, MAX_CARD_VERSIONS);
   const defaultVersion = versions[0];
@@ -98,7 +117,7 @@ export function buildPoolPushCard(tasks: PoolTask[], openVersions: string[] = []
       elements: [
         {
           tag: "markdown",
-          content: `勾选要推进的${PLANNING_STAGE_DIR}任务，选定版本号后提交；推进后状态变为「分析中」并自动建群。${more}`,
+          content: `勾选要推进的${PLANNING_STAGE_DIR}任务，选定版本号后提交；推进后状态变为「分析中」并自动建群。${more}${preselectedHint}`,
         },
         { tag: "markdown", content: versionHint },
         {
@@ -110,6 +129,8 @@ export function buildPoolPushCard(tasks: PoolTask[], openVersions: string[] = []
               name: "ids",
               placeholder: { tag: "plain_text", content: "选择任务" },
               required: true,
+              // 多选控件用 selected_values 做默认勾选（它没有 initial_option，那是单选字段的属性）
+              ...(selectedValues.length > 0 ? { selected_values: selectedValues } : {}),
               options,
             },
             ...versionPicker,
