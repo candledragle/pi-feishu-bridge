@@ -221,11 +221,49 @@ test("TC-POOL-34 撤销支持序号，且 runPoolCommand 直接可用", () => {
   assert.ok(list.includes("可以直接用序号"), list);
 });
 
-test("TC-POOL-35 命令说明覆盖面板与撤销", () => {
+test("TC-POOL-35 命令说明覆盖全部池命令（含 /version-complete）", () => {
   const help = poolHelpText();
-  for (const cmd of ["/pool ", "/pool-undo", "/task-move", "/collection-move", "/pool-sync"]) {
+  // 与 requirement-pool.ts 的 POOL_COMMAND_NAMES 逐条对齐：漏一条就是用户看不到入口
+  const all = [
+    "/pool ",
+    "/pool-undo",
+    "/pool-new",
+    "/pool-edit",
+    "/pool-add",
+    "/stage-owners",
+    "/pool-temp",
+    "/pool-version",
+    "/pool-push",
+    "/pool-move",
+    "/version-list",
+    "/pool-sync",
+    "/version-new",
+    "/version-close",
+    "/version-complete",
+    "/collection-rename",
+    "/collection-delete",
+    "/collection-new",
+    "/collection-list",
+    "/task-move",
+    "/collection-move",
+  ];
+  for (const cmd of all) {
     assert.ok(help.includes(cmd), `说明缺少 ${cmd}`);
   }
+  // 不存在 /pool-list 这条命令，说明里也不能写它
+  assert.equal(help.includes("/pool-list"), false, "help 里不能出现不存在的 /pool-list");
+});
+
+test("TC-POOL-35b 新建任务提示把序号指向真实命令（不出现 /pool-list）", () => {
+  const base = mkdtempSync(join(tmpdir(), "pi-panel-hint-"));
+  roots.push(base);
+  const root = join(base, "知识库", "需求池");
+  for (const stage of ["规划中", "分析中", "开发中", "测试中", "待发布"]) {
+    mkdirSync(join(root, stage), { recursive: true });
+  }
+  const text = runPoolCommand(base, { kind: "new", pool: "临时池", desc: "测试提示语" });
+  assert.ok(text.includes("/pool-temp"), text);
+  assert.equal(text.includes("/pool-list"), false, text);
 });
 
 test("TC-POOL-36 面板回调解析：看任务集 / 建任务集（含空名）", () => {

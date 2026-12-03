@@ -1093,7 +1093,8 @@ export function runPoolCommand(
         now: new Date(),
       });
       if (!created.ok) return created.error;
-      return `已加入${command.pool}：${created.id}\n状态：规划中（可用 /pool-push <序号> <版本号> 推进到版本，序号见 /pool-list）`;
+      // 序号只能用 /pool-temp、/pool-version 查（没有 /pool-list 这条命令，写过会让人发一条不存在的命令）
+      return `已加入${command.pool}：${created.id}\n状态：规划中（可用 /pool-push <序号> <版本号> 推进到版本，序号见 /pool-temp 或 /pool-version）`;
     }
     case "list":
       return formatPoolList(command.pool, readPoolTasks(pool.root, command.pool), pool.root);
