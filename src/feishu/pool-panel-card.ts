@@ -17,6 +17,7 @@ import {
   MAX_CARD_COLLECTIONS,
   NO_COLLECTION,
   pageOfForm,
+  type PanelMember,
   type PoolPanelAction,
   type PoolPanelFormKind,
   type PoolPanelNotice,
@@ -60,6 +61,7 @@ export function isPoolPanelFormKind(value: unknown): value is PoolPanelFormKind 
  * @param options.view   结果区（看池 / 看任务集 / 命令说明），有就在按钮下方展开
  * @param options.notice 一次性结果提示（建任务、执行命令的成败）
  * @param options.form   表单子视图；给了就只渲染这个表单（一卡一表单，避免 formValue 字段串味）
+ * @param options.members 人员选择器的候选项（阶段 @ 人表单用；为空时飞书自动列会话成员）
  */
 export function buildPoolPanelCard(
   stats: PoolPanelStats,
@@ -70,6 +72,7 @@ export function buildPoolPanelCard(
     view?: PoolPanelView;
     notice?: PoolPanelNotice;
     form?: PanelFormRender;
+    members?: PanelMember[];
   } = {},
 ): Record<string, unknown> {
   const page = options.page ?? "tasks";
@@ -83,7 +86,7 @@ export function buildPoolPanelCard(
 
   if (options.form) {
     // 表单子视图：只要这一个表单，其他页的按钮先收起来，避免误点别的提交按钮
-    elements.push(...formElements(options.form, { cwd: options.cwd, stats }));
+    elements.push(...formElements(options.form, { cwd: options.cwd, stats, members: options.members }));
     if (options.view) elements.push(viewPanel(options.view));
     elements.push(backRow(options.form.kind));
   } else {

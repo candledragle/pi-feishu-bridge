@@ -180,3 +180,24 @@ test("TC-POOL-55 入池卡片：结构带池下拉 / 任务集输入框 / 确认
   const staleMarkdown = staleCard.body.elements.find((e: any) => e.tag === "markdown").content as string;
   assert.match(staleMarkdown, /可能已过时/);
 });
+
+test("TC-POOL-117 有现成任务集时入池卡的任务集变下拉，「不归集」不当集名写库", () => {
+  // 2026-12-03 用户要求「能改成下拉的也下拉」：手打集名容易打错还容易建出重复集
+  const card = buildDraftIntakeCard({ title: "草稿", desc: "一句话" }, false, "2026-12-01T00:00:00.000Z", {
+    collections: [{ name: "线上问题" }, { name: "性能优化" }],
+  }) as any;
+  const form = card.body.elements.find((e: any) => e.tag === "form");
+  const selects = form.elements.filter((e: any) => e.tag === "select_static");
+  assert.equal(selects.length, 2, "池与任务集都是下拉");
+  const collection = selects.find((e: any) => e.name === "collection");
+  assert.deepEqual(
+    collection.options.map((o: any) => o.value),
+    ["__none__", "线上问题", "性能优化"],
+    "第一项是「不归集」哨兵值，其后是现有集",
+  );
+  // 「不归集」是占位值，不能变成任务集名字
+  assert.deepEqual(parseDraftIntakeValue({ op: "draft-add" }, { pool: "版本池", collection: "__none__" }), {
+    pool: "版本池",
+    collection: "",
+  });
+});

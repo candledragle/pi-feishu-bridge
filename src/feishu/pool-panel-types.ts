@@ -17,6 +17,17 @@ export const MAX_CARD_COLLECTIONS = 20;
 /** 任务集下拉里「不归集」的占位值：飞书下拉的空值不可靠，用显式标记 */
 export const NO_COLLECTION = "__none__";
 
+/**
+ * 人员选择器的候选项（open_id + 显示名）。
+ *
+ * 只在本层声明而不 import `group-provision.ts` 的 `MemberEntry`：那边反向依赖面板的话会成环，
+ * 结构一致即可直接传入（typeScript 结构化类型）。
+ */
+export type PanelMember = { openId: string; name: string };
+
+/** 人员选择器最多列多少人：卡片体积要留住余量，选不到的人改用 /stage-owners 命令 */
+export const MAX_FORM_MEMBERS = 100;
+
 /** 面板要展示的统计（由调用方从需求池现算，卡片本身不读盘） */
 export type PoolPanelStats = {
   tempCount: number;
@@ -48,7 +59,7 @@ export const POOL_PANEL_PAGES: ReadonlyArray<{ page: PoolPanelPage; label: strin
 /**
  * 面板里能渲染的表单：
  * - `new-task`：建任务（描述 + 池 + 任务集）
- * - `stage-owners`：阶段固定 @ 人（阶段 + 姓名，卡片不能 @ 人，所以填名字让后端解析）
+ * - `stage-owners`：阶段固定 @ 人（阶段下拉 + 人员选择器；2026-12-03 用户要求「姓名要下拉」）
  * - 其余是参数表单（与斜杠命令一一对应）
  */
 export type PoolPanelFormKind = ArgFormKind | "new-task" | "stage-owners" | "stage-owners-clear";

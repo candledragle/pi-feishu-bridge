@@ -124,26 +124,32 @@ export async function handlePoolCardCallback(input: {
           notice: { level: "error", content: "先在下拉里选一个阶段，再点「绑定」。" },
         });
       }
-      const rawNames = String(form.v2 ?? "")
-        .split(/[,，、\s]+/)
-        .map((item) => item.trim())
-        .filter(Boolean);
-      if (rawNames.length === 0) {
-        return renderPoolPanel(root, {
-          page: "settings",
-          cwd,
-          notice: { level: "error", content: `要 @ 谁？填姓名（多个用逗号隔开），或填「所有人」。` },
-        });
-      }
+      // 姓名不再手输：人员选择器（multi_select_person）提交的就是 open_id 数组；
+      // 旧卡（升级前发出去的那张）仍可能回字符串姓名，保留那条解析路径。
+      const selected = Array.isArray(form.v2) ? form.v2.filter((item): item is string => typeof item === "string") : [];
+      const legacyNames =
+        typeof form.v2 === "string"
+          ? form.v2
+              .split(/[,，、\s]+/)
+              .map((item) => item.trim())
+              .filter(Boolean)
+          : [];
+      const wantAll = form.all === true || legacyNames.some((item) => item === "所有人" || item.toLowerCase() === "all");
       const current = readStageOwners(cwd);
       let openIds: string[] = [];
       let names: string[] = [];
       const problems: string[] = [];
-      if (rawNames.length === 1 && (rawNames[0] === "所有人" || rawNames[0].toLowerCase() === "all")) {
+      if (wantAll) {
         openIds = ["all"];
-      } else {
+      } else if (selected.length > 0) {
+        // 选择器直接给 open_id：不再按姓名反查，也不会撞重名；名字只用名录补展示，缺了就用 open_id 兑底
+        const directory = transport ? await resolveMemberDirectory(transport) : [];
+        const nameOf = new Map(directory.map((item) => [item.openId, item.name]));
+        openIds = Array.from(new Set(selected));
+        names = openIds.map((openId) => nameOf.get(openId) || openId);
+      } else if (legacyNames.length > 0) {
         const directory = await resolveMemberDirectory(transport);
-        for (const raw of rawNames) {
+        for (const raw of legacyNames) {
           const matched = findMemberByName(directory, raw);
           if (matched.entry) {
             if (!openIds.includes(matched.entry.openId)) {
@@ -161,7 +167,13 @@ export async function handlePoolCardCallback(input: {
         return renderPoolPanel(root, {
           page: "settings",
           cwd,
-          notice: { level: "error", content: `${problems.join("；")}。改姓名再点「绑定」。` },
+          notice: {
+            level: "error",
+            content:
+              problems.length > 0
+                ? `${problems.join("；")}。改完再点「绑定」。`
+                : "先选择器里选人，或勾「@所有人」，再点「绑定」。",
+          },
         });
       }
       const next: StageOwners = { ...current, [stage]: { openIds: Array.from(new Set(openIds)), names } };
@@ -240,7 +252,12 @@ export async function handlePoolCardCallback(input: {
         }
         return undefined;
       }
-      return await handlePoolPanelAction({ action, panelAction, cwd: process.cwd() });
+      // 阶段固定 @ 人表单：人员选择器的候选项来自应用可见成员名录（带 5 分钟缓存，同一轮多次打开不重复打接口）
+      const members =
+        panelAction.op === "form" && panelAction.kind === "stage-owners" && transport
+          ? await resolveMemberDirectory(transport)
+          : undefined;
+      return await handlePoolPanelAction({ action, panelAction, cwd: process.cwd(), members });
     }
 
     // 任务池「推进到版本」卡片提交：表单字段在 formValue 里（飞书 form_submit 的形态）

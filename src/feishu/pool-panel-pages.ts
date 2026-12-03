@@ -10,9 +10,11 @@ import { buildArgFormElements, type ArgFormData } from "./arg-forms.ts";
 import { buttonRow, panelButton } from "./pool-panel-ui.ts";
 import {
   MAX_CARD_COLLECTIONS,
+  MAX_FORM_MEMBERS,
   NO_COLLECTION,
   POOL_PANEL_PAGES,
   pageOfForm,
+  type PanelMember,
   type PoolPanelFormKind,
   type PoolPanelPage,
   type PoolPanelStats,
@@ -175,8 +177,16 @@ function newTaskForm(stats: PoolPanelStats): Record<string, unknown> {
   };
 }
 
-/** 阶段固定 @ 人表单：飞书卡片不能 @ 人，所以填姓名由后端在可见成员里解析 */
-function stageOwnersForm(): Record<string, unknown> {
+/**
+ * 阶段固定 @ 人表单：阶段下拉 + 人员选择器。
+ *
+ * 2026-12-03 用户要求「姓名要下拉」：原来的自由输入框要用户凭记忆拼姓名，还会因为重名失败；
+ * 改成飞书 2.0 的 `multi_select_person`（人员选择-多选，值就是 open_id，不用再按姓名反查）。
+ * `options` 用应用可见成员名录预填；名录为空时飞书会自动列「会话内成员」兑底。
+ * `@所有人` 不是一个人，人员选择器选不出来，所以额外给一个勾选器 `all`。
+ */
+function stageOwnersForm(members: PanelMember[] = []): Record<string, unknown> {
+  const options = members.slice(0, MAX_FORM_MEMBERS).map((member) => ({ value: member.openId }));
   return {
     tag: "form",
     name: "pool_stage_owners_form",
@@ -194,12 +204,18 @@ function stageOwnersForm(): Record<string, unknown> {
         required: true,
       },
       {
-        tag: "input",
+        tag: "multi_select_person",
         name: "v2",
-        label: { tag: "plain_text", content: "姓名" },
-        placeholder: { tag: "plain_text", content: "填姓名，多人用逗号分隔；填「所有人」= @所有人" },
-        max_length: 200,
-        required: true,
+        placeholder: { tag: "plain_text", content: "选要 @ 的人（可多选）" },
+        options,
+        // 不设 required：勾了「@所有人」时本来就不需要选人，必填由提交侧二选一校验
+        required: false,
+      },
+      {
+        tag: "checker",
+        name: "all",
+        checked: false,
+        text: { tag: "plain_text", content: "或者直接 @所有人（上面不选人时生效）" },
       },
       {
         tag: "button",
@@ -216,8 +232,8 @@ function stageOwnersForm(): Record<string, unknown> {
 
 const STAGE_OWNERS_HINT =
   "**绑定阶段固定 @ 人**\n绑一次，之后所有任务流转到该阶段都会自动 @ 他们。\n" +
-  "· 填姓名（如 `张三`），多人用逗号分隔（`张三，李四`）；填 `所有人` 表示 @所有人。\n" +
-  "· 重名会提示候选，请在输入里写得更完整。";
+  "· 在人员选择器里选人（可多选）；要 @ 所有人就勾下面的勾选框。\n" +
+  "· 选择器里没看到某人，说明他不在应用可见范围；可改用命令：`/stage-owners 开发中 @张三`。";
 
 /** 解绑表单：只选阶段（飞书卡片不能 @ 人，这里只做“把绑定删掉”） */
 function stageOwnersClearForm(): Record<string, unknown> {
@@ -256,7 +272,7 @@ function stageOwnersClearForm(): Record<string, unknown> {
  */
 export function formElements(
   form: PanelFormRender,
-  options: { cwd?: string; stats: PoolPanelStats },
+  options: { cwd?: string; stats: PoolPanelStats; members?: PanelMember[] },
 ): Array<Record<string, unknown>> {
   if (form.kind === "new-task") {
     return [
@@ -265,7 +281,7 @@ export function formElements(
     ];
   }
   if (form.kind === "stage-owners") {
-    return [{ tag: "markdown", content: STAGE_OWNERS_HINT }, stageOwnersForm()];
+    return [{ tag: "markdown", content: STAGE_OWNERS_HINT }, stageOwnersForm(options.members ?? [])];
   }
   if (form.kind === "stage-owners-clear") {
     return [

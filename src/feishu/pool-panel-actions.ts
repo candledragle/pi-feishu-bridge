@@ -32,7 +32,7 @@ import {
   type PoolPanelView,
   type PoolPanelViewItem,
 } from "./pool-panel-card.ts";
-import { pageOfForm } from "./pool-panel-types.ts";
+import { pageOfForm, type PanelMember } from "./pool-panel-types.ts";
 // 清单组装抽到 pool-panel-list.ts（本文件已接近 500 行硬上限）：
 // 首屏、「返回任务池」、看全部/看临时池/看版本池与翻页共用同一次读盘
 import { buildTaskListView, poolPanelStatsOf, readPoolPanelStats } from "./pool-panel-list.ts";
@@ -71,6 +71,8 @@ export function renderPoolPanel(
     cwd?: string;
     /** 已经读过的统计（清单视图用，避免一次渲染把《规划中》目录读两遍） */
     stats?: PoolPanelStats;
+    /** 人员选择器候选项（阶段 @ 人表单用，由调用方先查名录再传进来） */
+    members?: PanelMember[];
   } = {},
 ): Record<string, unknown> {
   const formKind = options.formKind;
@@ -80,6 +82,7 @@ export function renderPoolPanel(
     page: formKind ? pageOfForm(formKind) : options.page,
     view: options.view,
     notice: options.notice,
+    members: options.members,
     form: formKind ? { kind: formKind, data: readArgFormData(root) } : undefined,
   });
 }
@@ -119,6 +122,8 @@ export async function handlePoolPanelAction(input: {
   panelAction: PoolPanelAction;
   /** daemon 的工作目录（卡片回调没有会话 key，只能用工作区根） */
   cwd: string;
+  /** 通讯录名录（阶段 @ 人表单的人员选择器候选项）：带 transport 的调用方预查后传入 */
+  members?: PanelMember[];
 }): Promise<Record<string, unknown> | undefined> {
   const { action, panelAction } = input;
   const root = poolRootOf(input.cwd);
@@ -136,7 +141,7 @@ export async function handlePoolPanelAction(input: {
 
   // 打开表单子视图（参数表单 / 建任务 / 阶段 @ 人）
   if (panelAction.op === "form") {
-    return renderPoolPanel(root, { formKind: panelAction.kind, cwd: input.cwd });
+    return renderPoolPanel(root, { formKind: panelAction.kind, cwd: input.cwd, members: input.members });
   }
 
   // 草稿入池：把这张卡换成草稿卡（用户在上面选池与任务集再确认）
@@ -152,7 +157,10 @@ export async function handlePoolPanelAction(input: {
         cwd: input.cwd,
       });
     }
-    return buildDraftIntakeCard(draft, isDraftStale(draft), draft.createdAt);
+    // 草稿卡：任务集能下拉就不让手打（2026-12-03 用户要求「能下拉的都下拉」），
+    // 没有现成任务集时保留下拉里的「不归集」，避免字段消失
+    const collections = readCollections(root).map((item) => ({ name: item.name }));
+    return buildDraftIntakeCard(draft, isDraftStale(draft), draft.createdAt, { collections });
   }
 
   if (panelAction.op === "list") {

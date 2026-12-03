@@ -9,6 +9,7 @@
 import type { PoolTask } from "./requirement-pool.ts";
 import { PLANNING_STAGE_DIR } from "./requirement-pool.ts";
 import { buttonRow, panelButton } from "./pool-panel-ui.ts";
+import { MAX_CARD_COLLECTIONS, NO_COLLECTION } from "./pool-panel-types.ts";
 
 /** 卡片里最多能列多少个选项（再多用户也点不过来，且卡片有体量上限） */
 export const MAX_CARD_TASKS = 40;
@@ -194,6 +195,8 @@ export function buildDraftIntakeCard(
   draft: { title: string; desc: string; doc?: string; pool?: string },
   stale: boolean,
   createdAt: string,
+  /** options.collections：现成任务集，有就渲染成下拉（2026-12-03 用户要求「能下拉的都下拉」） */
+  options: { collections?: Array<{ name: string }> } = {},
 ): Record<string, unknown> {
   const body: string[] = [`**草稿：**${draft.title}`, "", `**描述：**${draft.desc}`];
   if (draft.doc) {
@@ -206,6 +209,24 @@ export function buildDraftIntakeCard(
     body.push("", `> ⚠️ 这份草稿创建于 ${createdAt.slice(0, 10)}，可能已过时，落库前先看一眼。`);
   }
   const defaultPool = draft.pool === "版本池" ? "版本池" : "临时池";
+  // 任务集：有现成集就给下拉（含「不归集」）；一个都没有才退回输入框（可顺手新建一个）
+  const collectionChoices = (options.collections ?? [])
+    .slice(0, MAX_CARD_COLLECTIONS)
+    .map((item) => ({ text: { tag: "plain_text", content: item.name }, value: item.name }));
+  const collectionField =
+    collectionChoices.length > 0
+      ? {
+          tag: "select_static",
+          name: "collection",
+          placeholder: { tag: "plain_text", content: "任务集（可不选 = 不归集）" },
+          options: [{ text: { tag: "plain_text", content: "不归集" }, value: NO_COLLECTION }, ...collectionChoices],
+        }
+      : {
+          tag: "input",
+          name: "collection",
+          placeholder: { tag: "plain_text", content: "任务集（可留空，不存在会自动建）" },
+          max_length: 30,
+        };
   return {
     schema: "2.0",
     config: { wide_screen_mode: true, update_multi: true },
@@ -230,12 +251,7 @@ export function buildDraftIntakeCard(
                 { text: { tag: "plain_text", content: "版本池" }, value: "版本池" },
               ],
             },
-            {
-              tag: "input",
-              name: "collection",
-              placeholder: { tag: "plain_text", content: "任务集（可留空，不存在会自动建）" },
-              max_length: 30,
-            },
+            collectionField,
             {
               tag: "button",
               name: "draft_submit",
@@ -260,7 +276,11 @@ export function parseDraftIntakeValue(value: unknown, formValue?: unknown): Draf
   if (raw.op !== "draft-add") return undefined;
   const form = formValue && typeof formValue === "object" ? (formValue as Record<string, unknown>) : {};
   const pool = form.pool === "版本池" ? "版本池" : "临时池";
-  const collection = typeof form.collection === "string" ? form.collection.trim().slice(0, 30) : "";
+  // 下拉的「不归集」是占位值，不能当任务集名写进任务
+  const collection =
+    typeof form.collection === "string" && form.collection.trim() !== NO_COLLECTION
+      ? form.collection.trim().slice(0, 30)
+      : "";
   return { pool, collection };
 }
 
