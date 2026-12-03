@@ -18,7 +18,7 @@ import {
   runPoolCommand,
   undoTask,
 } from "../src/feishu/requirement-pool.ts";
-import { ensureCollection } from "../src/feishu/collections.ts";
+import { ensureCollection, readCollections } from "../src/feishu/collections.ts";
 import {
   buildPoolPanelCard,
   parsePoolPanelActionValue,
@@ -27,6 +27,22 @@ import {
 import { handlePoolPanelAction } from "../src/feishu/pool-panel-actions.ts";
 
 const roots: string[] = [];
+
+/** 递归收集卡片里所有 button 元素（按钮可能在 column_set 的列里，逐层硬编码太脆） */
+function buttonsOf(card: any): any[] {
+  const out: any[] = [];
+  const walk = (node: any): void => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      node.forEach(walk);
+      return;
+    }
+    if (node.tag === "button") out.push(node);
+    Object.values(node).forEach(walk);
+  };
+  walk(card?.body ?? card);
+  return out;
+}
 
 test("TC-POOL-94 面板新建任务可选任务集，不选则不归集", () => {
   // 有任务集：下拉里先放「不归集」，再列现有集（集不属于池，只显示集名）
@@ -444,4 +460,63 @@ test("TC-POOL-40 面板回调就地刷新：建任务/看清单都返回面板�
     cwd: base,
   })) as any;
   assert.ok(push, "推进按钮也要就地刷新");
+});
+
+test("TC-POOL-128 任务集行带「看」「删除」，删集先确认再退回未归集", async () => {
+  // 临时工作区：集合行、确认页、确认执行三段都要走真实磁盘
+  const base = mkdtempSync(join(tmpdir(), "pi-col-del-"));
+  roots.push(base);
+  const root = join(base, "知识库", "需求池");
+  for (const stage of ["规划中", "分析中", "开发中", "测试中", "待发布"]) {
+    mkdirSync(join(root, stage), { recursive: true });
+  }
+  assert.equal(ensureCollection(root, "待删集", new Date()).ok, true);
+  const created = createPlannedTask(root, {
+    desc: "集里的任务",
+    pool: "临时池",
+    collection: "待删集",
+    requester: "ou_x",
+    requesterName: "测试",
+    now: new Date("2026-12-03T02:00:00.000Z"),
+  });
+  assert.ok(created.ok);
+
+  const fakeAction = { messageId: "om_x", chatId: "oc_x", operatorOpenId: "ou_x", value: { op: "collections" } } as any;
+
+  // 第一段：任务集页每个集两个按钮（看 / 删除）
+  const page = (await handlePoolPanelAction({
+    action: fakeAction,
+    panelAction: parsePoolPanelActionValue({ op: "collections" })!,
+    cwd: base,
+  })) as any;
+  const pageOps = buttonsOf(page).map((btn) => btn.behaviors[0].value.op);
+  const lookAt = pageOps.indexOf("collection-detail");
+  assert.ok(lookAt >= 0, `任务集页缺「看「X」」按钮：${pageOps.join(",")}`);
+  assert.equal(pageOps[lookAt + 1], "collection-delete-pick", "「看」右边紧跟着「删除」");
+
+  // 第二段：点删除 → 确认页把「几条任务、去哪」讲清楚，确认按钮带 force
+  const confirm = (await handlePoolPanelAction({
+    action: fakeAction,
+    panelAction: parsePoolPanelActionValue({ op: "collection-delete-pick", name: "待删集" })!,
+    cwd: base,
+  })) as any;
+  const confirmText = JSON.stringify(confirm.body);
+  assert.ok(confirmText.includes("确认删除任务集"), "要进确认页，不能直接删");
+  assert.ok(confirmText.includes("退回未归集"), "要说明任务去哪");
+  const confirmBtn = buttonsOf(confirm).find((btn) => btn.behaviors[0].value.op === "collection-delete-confirm");
+  assert.ok(confirmBtn, "确认页要有确认按钮");
+  assert.equal(confirmBtn.behaviors[0].value.force, true, "有任务时必须带 force");
+  assert.equal(readCollections(root).some((item) => item.name === "待删集"), true, "确认前集还在");
+
+  // 第三段：确认 → 集记录消失、任务退回未归集、任务目录不动
+  const done = (await handlePoolPanelAction({
+    action: fakeAction,
+    panelAction: parsePoolPanelActionValue({ op: "collection-delete-confirm", name: "待删集", force: true })!,
+    cwd: base,
+  })) as any;
+  assert.ok(JSON.stringify(done.body).includes("退回未归集"), "结果要说明任务退回未归集");
+  assert.equal(readCollections(root).some((item) => item.name === "待删集"), false);
+  const tasks = readPoolTasks(root);
+  assert.equal(tasks.length, 1, "任务本身不能删");
+  assert.equal(tasks[0].collection, "", "任务的 collection 置空");
 });

@@ -67,7 +67,11 @@ function markdownItem(content: string): Record<string, unknown> {
  */
 function taskItemRow(item: Extract<PoolPanelViewItem, { kind: "task" }>): Record<string, unknown> {
   const buttons = [panelButton("详情", { op: "task-detail", id: item.id })];
-  if (item.showPush !== false) buttons.push(panelButton(item.buttonLabel ?? "推进", { op: "push-one", id: item.id }));
+  if (item.showPush !== false) {
+    buttons.push(panelButton(item.buttonLabel ?? "推进", { op: "push-one", id: item.id }));
+    // 删除只在规划中任务上出现：已推进的任务由 CRUD 层拒绝删除，按钮放上去只会点了报错
+    buttons.push(panelButton("删除", { op: "task-delete-pick", id: item.id }));
+  }
   return {
     tag: "column_set",
     flex_mode: "none",
@@ -101,6 +105,12 @@ function viewItemElements(items: PoolPanelViewItem[]): Array<Record<string, unkn
 
 /** 结果区：默认展开的折叠面板，用户可收起把表单让回视口 */
 export function viewPanel(view: PoolPanelView): Record<string, unknown> {
+  // content 与 items 同时存在时**两样都要渲染**：以前二选一，
+  // 凡是「说明文字 + 按钮行」的视图（如删集确认页）说明就被整段吞掉了。
+  const elements: Record<string, unknown>[] = [];
+  if (view.content) elements.push(markdownItem(view.content));
+  if (view.items && view.items.length > 0) elements.push(...viewItemElements(view.items));
+  if (elements.length === 0) elements.push(markdownItem("（没有内容）"));
   return {
     tag: "collapsible_panel",
     element_id: "pool_panel_view",
@@ -111,8 +121,7 @@ export function viewPanel(view: PoolPanelView): Record<string, unknown> {
       icon_position: "right",
       icon_expanded_angle: -180,
     },
-    elements:
-      view.items && view.items.length > 0 ? viewItemElements(view.items) : [markdownItem(view.content)],
+    elements,
   };
 }
 

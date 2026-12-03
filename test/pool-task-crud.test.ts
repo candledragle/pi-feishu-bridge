@@ -300,6 +300,24 @@ test("TC-POOL-126 面板回调解析：新 op 认合法值、拒空值", () => {
   assert.equal(parsePoolPanelActionValue({ op: "task-rename-submit" }, { task: "R-1" }), undefined, "缺新名字不认");
   assert.deepEqual(parsePoolPanelActionValue({ op: "task-leave-submit" }, { task: "R-1" }), { op: "task-leave-submit", id: "R-1" });
   assert.deepEqual(parsePoolPanelActionValue({ op: "task-delete-submit" }, { task: "R-1" }), { op: "task-delete-submit", id: "R-1" });
+  // 删集：名字必填；force 只认真布尔（字符串 "true" 不能绕过有任务时的保护）
+  assert.deepEqual(parsePoolPanelActionValue({ op: "collection-delete-pick", name: " 集A " }), {
+    op: "collection-delete-pick",
+    name: "集A",
+  });
+  assert.equal(parsePoolPanelActionValue({ op: "collection-delete-pick" }), undefined);
+  assert.deepEqual(parsePoolPanelActionValue({ op: "collection-delete-confirm", name: "集A", force: true }), {
+    op: "collection-delete-confirm",
+    name: "集A",
+    force: true,
+  });
+  assert.deepEqual(parsePoolPanelActionValue({ op: "collection-delete-confirm", name: "集A", force: "true" }), {
+    op: "collection-delete-confirm",
+    name: "集A",
+    force: false,
+  });
+  assert.equal(parsePoolPanelActionValue({ op: "collection-delete-confirm", force: true }), undefined, "缺集名不认");
+
   // 未知 op 一律不认
   assert.equal(parsePoolPanelActionValue({ op: "task-nuke", id: "R-1" }), undefined);
 });

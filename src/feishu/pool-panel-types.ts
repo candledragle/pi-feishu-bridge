@@ -96,6 +96,10 @@ export type PoolPanelAction =
   | { op: "task-detail"; id: string }
   /** 集内任务明细：任务集页每个集一个入口（跨阶段，含已推进任务） */
   | { op: "collection-detail"; name: string }
+  /** 删集确认：先摊开集内任务数，再确认（有任务时确认按钮带 force） */
+  | { op: "collection-delete-pick"; name: string }
+  /** 确认删集：任务退回未归集，不删任务 */
+  | { op: "collection-delete-confirm"; name: string; force: boolean }
   /** 改名表单：进表单由用户选任务，不在 op 里带 id（省一次下拉预填的复杂度） */
   | { op: "task-rename-form" }
   /** 移出任务集表单：collection 置空，任务集本身不动 */

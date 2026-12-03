@@ -138,3 +138,62 @@ export function buildDeleteConfirmView(
     },
   };
 }
+
+/**
+ * 删集确认：把「集下还有多少任务、删除后它们去哪」讲清楚。
+ *
+ * 任务集删除永远是安全的（只把任务的 collection 置空，不删任务目录），
+ * 所以有任务时确认按钮直接带 force=true —— 用户在这一页已经看过后果，
+ * 再让他在表单里选「强删」纯属多一步。
+ */
+export function buildCollectionDeleteConfirmView(
+  poolRoot: string,
+  name: string,
+): { ok: boolean; view?: PoolPanelView; error?: string } {
+  const tasks = allStageTasks(poolRoot).filter((task) => task.collection === name);
+  if (tasks.length === 0) {
+    // 集不存在也可能是「只剩空集记录」，这时也要能删；交给调用层判断记录是否存在
+    return {
+      ok: true,
+      view: {
+        title: `确认删除任务集 · ${name}`,
+        content: `任务集「${name}」下没有任务，删除只移除这条集记录。`,
+        items: [
+          {
+            kind: "buttons",
+            buttons: [
+              { label: "确认删除", action: { op: "collection-delete-confirm", name, force: false } },
+              { label: "取消", action: { op: "collections" } },
+            ],
+          },
+        ],
+      },
+    };
+  }
+  const preview = tasks
+    .slice(0, 5)
+    .map((task) => `- ${task.id} · ${task.name}（${kindLabel(task.stage)}）`)
+    .join("\n");
+  const more = tasks.length > 5 ? `\n- …… 另有 ${tasks.length - 5} 条` : "";
+  return {
+    ok: true,
+    view: {
+      title: `确认删除任务集 · ${name}`,
+      content: [
+        `任务集「${name}」下有 **${tasks.length}** 条任务：`,
+        preview + more,
+        "",
+        "删除后这些任务**退回未归集**，任务目录与需求文档都不动；只移除这条集记录。",
+      ].join("\n"),
+      items: [
+        {
+          kind: "buttons",
+          buttons: [
+            { label: "确认删除", action: { op: "collection-delete-confirm", name, force: true } },
+            { label: "取消", action: { op: "collections" } },
+          ],
+        },
+      ],
+    },
+  };
+}

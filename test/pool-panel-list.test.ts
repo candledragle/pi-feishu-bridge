@@ -85,13 +85,15 @@ test("TC-POOL-97 清单每行带「推进到版本」按钮，回调只认合法
   const rows = taskRowsOf(panel);
   assert.equal(rows.length, 2, "每条任务一行按钮");
   for (const row of rows) {
-    // 2026-12-03 补：每行两个按钮，详情在前、推进在后
+    // 2026-12-03 补：每行三个按钮，详情 → 推进 → 删除（用户要求清单里就能删）
     const buttons = row.columns[1].elements as any[];
-    assert.equal(buttons.length, 2, "任务行要有「详情」和「推进」两个按钮");
+    assert.equal(buttons.length, 3, "任务行要有「详情」「推进」「删除」三个按钮");
     assert.equal(buttons[0].text.content, "详情");
     assert.equal(buttons[0].behaviors[0].value.op, "task-detail");
     assert.equal(buttons[1].text.content, "推进");
     assert.equal(buttons[1].behaviors[0].value.op, "push-one");
+    assert.equal(buttons[2].text.content, "删除");
+    assert.equal(buttons[2].behaviors[0].value.op, "task-delete-pick");
     assert.ok(String(row.columns[0].elements[0].content).match(/^\d+\. R-/), "行首是序号 + 需求ID");
   }
   // 行上的按钮带任务ID，且ID 必须真存在于规划中（两个按钮带的是同一个 id）
@@ -102,6 +104,11 @@ test("TC-POOL-97 清单每行带「推进到版本」按钮，回调只认合法
   );
   assert.deepEqual(
     rows.map((row) => rowButton(row, "task-detail").behaviors[0].value.id).sort(),
+    [...ids].sort(),
+  );
+  // 删除按钮带的也是同一个 id（点了要能进对应的确认页）
+  assert.deepEqual(
+    rows.map((row) => rowButton(row, "task-delete-pick").behaviors[0].value.id).sort(),
     [...ids].sort(),
   );
 

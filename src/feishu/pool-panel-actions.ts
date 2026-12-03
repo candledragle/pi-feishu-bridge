@@ -16,6 +16,7 @@ import { ensureCollection, formatCollectionList, readCollections } from "./colle
 import type { ArgFormData } from "./arg-forms.ts";
 import {
   createPlannedTask,
+  deleteCollection,
   poolRootOf,
   promotedTaskList,
   readPoolTasks,
@@ -23,6 +24,7 @@ import {
 import { buildDraftIntakeCard, buildPoolPushCard, poolHelpText } from "./pool-cards.ts";
 import { isDraftStale, readPoolDraft } from "./pool-draft.ts";
 import {
+  buildCollectionDeleteConfirmView,
   buildCollectionDetailView,
   buildDeleteConfirmView,
   buildTaskDetailView,
@@ -121,6 +123,35 @@ export function renderTaskListPanel(
   });
 }
 
+/**
+ * 任务集页的清单视图：集名清单 + 每行两个按钮（看集内任务 / 删除）。
+ * 删集成功后要回到同一页并带结果提示，所以抽成函数，避免两处各拼一遍。
+ */
+function renderCollectionsPage(
+  root: string,
+  cwd: string,
+  notice?: PoolPanelNotice,
+): Record<string, unknown> {
+  const tasks = readPoolTasks(root);
+  const names = readCollections(root).map((item) => item.name);
+  const items: PoolPanelViewItem[] = [{ kind: "text", content: formatCollectionList(root, tasks) }];
+  for (const name of names) {
+    items.push({
+      kind: "buttons",
+      buttons: [
+        { label: `看「${name}」`, action: { op: "collection-detail", name } },
+        { label: "删除", action: { op: "collection-delete-pick", name } },
+      ],
+    });
+  }
+  return renderPoolPanel(root, {
+    page: "collections",
+    view: { title: `任务集（${names.length} 个）`, content: "", items },
+    notice,
+    cwd,
+  });
+}
+
 /** 面板按钮的统一入口：返回值即替换原卡片的卡片；undefined 表示这次不刷新 */
 export async function handlePoolPanelAction(input: {
   /** 原始卡片回调（取操作人 open_id 解析提需求人姓名） */
@@ -182,19 +213,7 @@ export async function handlePoolPanelAction(input: {
   }
 
   if (panelAction.op === "collections") {
-    // 看任务集：池里没任务时也能确认集建过没有（用户反馈「两个池子都看不到任务集」）
-    // 2026-12-03 补：每个集下面接一个「看集内任务」按钮（集是跨阶段分组，含已推进任务）
-    const tasks = readPoolTasks(root);
-    const names = readCollections(root).map((item) => item.name);
-    const items: PoolPanelViewItem[] = [{ kind: "text", content: formatCollectionList(root, tasks) }];
-    for (const name of names) {
-      items.push({ kind: "buttons", buttons: [{ label: `看「${name}」`, action: { op: "collection-detail", name } }] });
-    }
-    return renderPoolPanel(root, {
-      page: "collections",
-      view: { title: `任务集（${names.length} 个）`, content: "", items },
-      cwd: input.cwd,
-    });
+    return renderCollectionsPage(root, input.cwd);
   }
 
   if (panelAction.op === "help") {
@@ -257,6 +276,36 @@ export async function handlePoolPanelAction(input: {
       });
     }
     return card as Record<string, unknown>;
+  }
+
+  if (panelAction.op === "collection-delete-pick") {
+    const built = buildCollectionDeleteConfirmView(root, panelAction.name);
+    if (!built.ok || !built.view) {
+      return renderCollectionsPage(root, input.cwd, { level: "error", content: built.error ?? "打开删集确认失败" });
+    }
+    return renderPoolPanel(root, { page: "collections", view: built.view, cwd: input.cwd });
+  }
+
+  if (panelAction.op === "collection-delete-confirm") {
+    const deleted = deleteCollection(root, panelAction.name, panelAction.force, new Date());
+    debugLog("feishu.pool.panel_collection_delete", {
+      name: panelAction.name,
+      ok: deleted.ok,
+      released: deleted.released,
+      force: panelAction.force,
+    });
+    return renderCollectionsPage(
+      root,
+      input.cwd,
+      deleted.ok
+        ? {
+            level: "success",
+            content: deleted.released > 0
+              ? `已删除任务集「${panelAction.name}」，${deleted.released} 条任务退回未归集（任务本身没删）`
+              : `已删除任务集「${panelAction.name}」（集下没有任务）`,
+          }
+        : { level: "error", content: `删除任务集失败：${deleted.error ?? "未知原因"}` },
+    );
   }
 
   // ---------- 单任务 CRUD（2026-12-03 补齐）：详情 / 集内明细 / 改名 / 移出集 / 删除 / 回收站 ----------

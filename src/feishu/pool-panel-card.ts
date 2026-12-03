@@ -186,6 +186,25 @@ export function parsePoolPanelActionValue(
     const name = strOf(raw.name);
     return name ? { op: "collection-detail", name } : undefined;
   }
+  if (op === "collection-delete-pick") {
+    const name = strOf(raw.name);
+    return name ? { op: "collection-delete-pick", name } : undefined;
+  }
+  if (op === "collection-delete-confirm") {
+    const name = strOf(raw.name);
+    if (!name) return undefined;
+    // force 只认真布尔：字符串 "true" 不当成强删，避免误删保护被绕过
+    return { op: "collection-delete-confirm", name, force: raw.force === true };
+  }
+  if (op === "collection-delete-pick") {
+    const name = strOf(raw.name);
+    return name ? { op: "collection-delete-pick", name } : undefined;
+  }
+  if (op === "collection-delete-confirm") {
+    const name = strOf(raw.name);
+    // force 只认布尔 true：字符串 "true" 之类一律当 false，避免误强删
+    return name ? { op: "collection-delete-confirm", name, force: raw.force === true } : undefined;
+  }
   if (op === "task-rename-form") return { op: "task-rename-form" };
   if (op === "task-leave-form") return { op: "task-leave-form" };
   if (op === "task-delete-pick") {
