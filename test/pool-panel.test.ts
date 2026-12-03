@@ -323,8 +323,10 @@ test("TC-POOL-38 面板就地刷新：2.0 结构 + 结果进折叠面板 + 提�
   assert.equal(card.config.update_multi, true, "update_multi 打开才能反复就地刷新同一张卡");
   assert.equal(card.elements, undefined, "2.0 的元素在 body.elements，顶层不能再有 elements");
   const elements = card.body.elements as any[];
-  // 2.0 传不支持的属性会直接报错，所以 notice / hr 一律不用
-  assert.equal(elements.some((el) => el.tag === "notice" || el.tag === "hr"), false);
+  // 2.0 传不支持的属性会直接报错：notice 这类 v1 展示组件仍然禁用；
+  // hr（分割线）是 2.0 官方展示组件，用来分开统计区 / 一级页签 / 二级操作
+  assert.equal(elements.some((el) => el.tag === "notice"), false);
+  assert.ok(elements.some((el) => el.tag === "hr"), "一级页签前后要有分割线");
   // 结果提示在统计下面一行（markdown + emoji）
   assert.ok(elements[1].content.startsWith("✅"), elements[1].content);
   // 结果区是默认展开的折叠面板，用户可收起把表单让回视口

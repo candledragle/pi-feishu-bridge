@@ -1,5 +1,5 @@
 /**
- * 任务池面板卡片（/pool）：分页（概览 / 任务 / 版本 / 任务集 / 设置）+ 就地刷新的结果区 + 表单子视图。
+ * 任务池面板卡片（/pool）：分页（任务 / 版本 / 任务集 / 设置）+ 就地刷新的结果区 + 表单子视图。
  *
  * 历史：2026-12-03 第一轮把按钮从「另发消息」改成「就地刷新本卡」，并升到 JSON 2.0；
  * 第二轮按用户要求把原先 20 条任务池斜杠命令全部收进这张卡，于是有了「页」的概念。
@@ -9,6 +9,7 @@
  * - 2.0 的 `form` 只能挂在根节点（body.elements），不能塞进折叠面板。
  *
  * 布局顺序：统计 → 提示条 → 本页按钮（或表单子视图）→ 结果区 → 返回按钮。
+ * 默认页是「任务」：面板一打开就展开任务组的二级操作，不用先点一层（2026-12-03 用户要求）。
  */
 import { backRow, formElements, pageElements, type PanelFormRender } from "./pool-panel-pages.ts";
 import { noticeElement, viewPanel } from "./pool-panel-ui.ts";
@@ -42,13 +43,7 @@ export type { PanelFormRender };
 
 /** 页名校验：卡片回调里的值来自客户端，必须过白名单，不能直接当索引用 */
 export function isPoolPanelPage(value: unknown): value is PoolPanelPage {
-  return (
-    value === "overview" ||
-    value === "tasks" ||
-    value === "versions" ||
-    value === "collections" ||
-    value === "settings"
-  );
+  return value === "tasks" || value === "versions" || value === "collections" || value === "settings";
 }
 
 /** 表单名校验：参数表单 + 两个内建表单 */
@@ -61,7 +56,7 @@ export function isPoolPanelFormKind(value: unknown): value is PoolPanelFormKind 
 /**
  * 任务池面板卡片：把「记命令名」换成「点按钮」，点完就地刷新这张卡。
  *
- * @param options.page   当前页；缺省概览
+ * @param options.page   当前页；缺省「任务」页（面板一打开就是它）
  * @param options.view   结果区（看池 / 看任务集 / 命令说明），有就在按钮下方展开
  * @param options.notice 一次性结果提示（建任务、执行命令的成败）
  * @param options.form   表单子视图；给了就只渲染这个表单（一卡一表单，避免 formValue 字段串味）
@@ -77,7 +72,7 @@ export function buildPoolPanelCard(
     form?: PanelFormRender;
   } = {},
 ): Record<string, unknown> {
-  const page = options.page ?? "overview";
+  const page = options.page ?? "tasks";
   const summary = [
     `临时池 ${stats.tempCount} 条 · 版本池 ${stats.versionCount} 条`,
     `任务集 ${stats.collectionCount} 个 · 未归集 ${stats.looseCount} 条`,
@@ -134,7 +129,7 @@ export function parsePoolPanelActionValue(
     input === "版本池" ? "版本池" : "临时池";
   const pageOf = (input: unknown): PoolPanelPage | undefined => (isPoolPanelPage(input) ? input : undefined);
 
-  if (op === "page") return { op: "page", page: pageOf(raw.page) ?? "overview" };
+  if (op === "page") return { op: "page", page: pageOf(raw.page) ?? "tasks" };
   if (op === "form") {
     return isPoolPanelFormKind(raw.kind) ? { op: "form", kind: raw.kind } : undefined;
   }

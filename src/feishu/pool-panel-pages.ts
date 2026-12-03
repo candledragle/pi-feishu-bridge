@@ -30,26 +30,28 @@ export function navRow(page: PoolPanelPage): Record<string, unknown> {
   );
 }
 
-/** 概览页：只做入口，不放具体操作（操作都在各自的分组页里） */
-function overviewElements(): Array<Record<string, unknown>> {
+/**
+ * 页头：一级分组（页签条）与二级操作区的分界。
+ *
+ * 用户反馈（2026-12-03）：「打开任务池面板时自动打开任务下面的二级菜单，
+ * 一级菜单和二级菜单分界不明显，希望从 UI 层面解决」。所以用三层区分：
+ * 分割线收住上方统计区 → 一行页签按钮（当前页 primary 实心，其余描边）→ 再一条分割线 →
+ * 加粗的分组标题（组名 + 一句用途）；下面才是这一组的操作按钮，不再和页签混成一片。
+ */
+export function pageHeader(page: PoolPanelPage): Array<Record<string, unknown>> {
+  const current = POOL_PANEL_PAGES.find((item) => item.page === page) ?? POOL_PANEL_PAGES[0];
   return [
-    navRow("overview"),
-    buttonRow([
-      panelButton("＋新建任务", { op: "form", kind: "new-task" }, "primary"),
-      panelButton("推进到版本", { op: "push-card" }, "primary"),
-      panelButton("看全部任务", { op: "list", page: "tasks" }),
-    ]),
-    {
-      tag: "markdown",
-      content: "点上面的分组进入：**任务**（建/改/换池/归集）、**版本**、**任务集**、**设置**（阶段 @ 人、命令说明）。",
-    },
+    { tag: "hr" },
+    navRow(page),
+    { tag: "hr" },
+    { tag: "markdown", content: `**${current.label}** · ${current.hint}` },
   ];
 }
 
 /** 任务页：清单、建任务、改任务、换池、归集、草稿入池、同步 */
 function tasksElements(): Array<Record<string, unknown>> {
   return [
-    navRow("tasks"),
+    ...pageHeader("tasks"),
     buttonRow([
       panelButton("看临时池", { op: "list", pool: "临时池", page: "tasks" }),
       panelButton("看版本池", { op: "list", pool: "版本池", page: "tasks" }),
@@ -73,7 +75,7 @@ function tasksElements(): Array<Record<string, unknown>> {
 /** 版本页：清单、新建、关闭、完成 */
 function versionsElements(options: { cwd?: string }): Array<Record<string, unknown>> {
   const rows: Array<Record<string, unknown>> = [
-    navRow("versions"),
+    ...pageHeader("versions"),
     buttonRow([
       panelButton("新建版本", { op: "form", kind: "version-new" }),
       panelButton("关闭版本", { op: "form", kind: "version-close" }),
@@ -90,7 +92,7 @@ function versionsElements(options: { cwd?: string }): Array<Record<string, unkno
 /** 任务集页：任务集是独立分组（不属于池），所以建集不再选池 */
 function collectionsElements(): Array<Record<string, unknown>> {
   return [
-    navRow("collections"),
+    ...pageHeader("collections"),
     buttonRow([
       panelButton("看任务集", { op: "collections" }),
       panelButton("＋新建任务集", { op: "form", kind: "collection-new" }, "primary"),
@@ -104,7 +106,7 @@ function collectionsElements(): Array<Record<string, unknown>> {
 /** 设置页：阶段固定 @ 人（卡片里填姓名，后端解析 open_id）、命令说明 */
 function settingsElements(): Array<Record<string, unknown>> {
   return [
-    navRow("settings"),
+    ...pageHeader("settings"),
     buttonRow([
       panelButton("阶段固定 @ 人", { op: "form", kind: "stage-owners" }),
       panelButton("解绑阶段 @ 人", { op: "form", kind: "stage-owners-clear" }),
@@ -118,11 +120,11 @@ export function pageElements(
   page: PoolPanelPage,
   options: { cwd?: string } = {},
 ): Array<Record<string, unknown>> {
-  if (page === "tasks") return tasksElements();
   if (page === "versions") return versionsElements(options);
   if (page === "collections") return collectionsElements();
   if (page === "settings") return settingsElements();
-  return overviewElements();
+  // 默认页就是任务页：面板一打开（以及旧卡回调里页名不可识别时）都落到这里
+  return tasksElements();
 }
 
 /** 建任务表单：字段名 desc / pool / collection，与参数表单的 v1/v2 不冲突 */

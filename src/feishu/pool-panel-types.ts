@@ -28,15 +28,21 @@ export type PoolPanelStats = {
   collections?: Array<{ name: string }>;
 };
 
-/** 面板的页：概览只做入口，其余四页各自装一类操作 */
-export type PoolPanelPage = "overview" | "tasks" | "versions" | "collections" | "settings";
+/**
+ * 面板的页 = 一级分组，每页装一类操作。
+ *
+ * 2026-12-03 用户反馈「打开面板要直接进任务页」「一级和二级菜单分界不明显」：
+ * 概览页只是入口、没有自己的操作，默认进概览反而多一层点击，所以整页删除；
+ * 面板一打开就停在「任务」页，一级用页签条、二级用分组标题区分（见 pool-panel-pages.ts 的 pageHeader）。
+ */
+export type PoolPanelPage = "tasks" | "versions" | "collections" | "settings";
 
-/** 导航按钮的顺序与文案（概览页与各子页共用，保证顺序一致） */
-export const POOL_PANEL_PAGES: ReadonlyArray<{ page: PoolPanelPage; label: string }> = [
-  { page: "tasks", label: "任务" },
-  { page: "versions", label: "版本" },
-  { page: "collections", label: "任务集" },
-  { page: "settings", label: "设置" },
+/** 一级分组的顺序、文案与一句用途说明（hint 渲染成二级操作区上方的分组标题） */
+export const POOL_PANEL_PAGES: ReadonlyArray<{ page: PoolPanelPage; label: string; hint: string }> = [
+  { page: "tasks", label: "任务", hint: "清单、建任务、改说明、换池、归集、同步" },
+  { page: "versions", label: "版本", hint: "新建 / 关闭 / 完成版本，发版审查" },
+  { page: "collections", label: "任务集", hint: "任务集分组本身，不归属任何池" },
+  { page: "settings", label: "设置", hint: "阶段固定 @ 人、命令说明" },
 ];
 
 /**

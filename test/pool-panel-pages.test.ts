@@ -11,10 +11,14 @@ test("TC-POOL-41 分页 / 表单子视图 / 草稿入池 回调解析", () => {
     op: "page",
     page: "versions",
   });
-  // 未知页名不报错、回落到概览：用户点到一个旧卡或改名页时，看到面板总比看到一片空白好
+  // 未知页名不报错、回落到任务页：用户点到旧卡（含已删除的概览页）时，看到面板总比看到一片空白好
   assert.deepEqual(parsePoolPanelActionValue({ op: "page", page: "不存在" }), {
     op: "page",
-    page: "overview",
+    page: "tasks",
+  });
+  assert.deepEqual(parsePoolPanelActionValue({ op: "page", page: "overview" }), {
+    op: "page",
+    page: "tasks",
   });
   assert.deepEqual(parsePoolPanelActionValue({ op: "form", kind: "pool-move" }), {
     op: "form",
@@ -51,7 +55,7 @@ function collectActions(card: unknown): Array<Record<string, unknown>> {
 test("TC-POOL-42 二十条任务池命令都有面板入口（含 /stage-owners）", () => {
   const stats = { tempCount: 1, versionCount: 1, collectionCount: 1, looseCount: 0, collections: [{ name: "X" }] };
   const cwd = "/tmp/ws";
-  const actions = ["overview", "tasks", "versions", "collections", "settings"]
+  const actions = ["tasks", "versions", "collections", "settings"]
     .flatMap((page) => collectActions(buildPoolPanelCard(stats, { page: page as any, cwd })))
     .map((value) => JSON.stringify(value));
   const want = (value: Record<string, unknown>) => JSON.stringify(value);
@@ -83,5 +87,43 @@ test("TC-POOL-42 二十条任务池命令都有面板入口（含 /stage-owners�
   ];
   for (const entry of expectEntries) {
     assert.ok(actions.includes(want(entry)), `面板缺少入口：${want(entry)}`);
+  }
+});
+
+test("TC-POOL-113 默认进任务页，一级页签与二级操作靠分割线与分组标题分开", () => {
+  const stats = { tempCount: 1, versionCount: 1, collectionCount: 1, looseCount: 0, collections: [{ name: "X" }] };
+  const elements = (buildPoolPanelCard(stats, { cwd: "/tmp/ws" }) as any).body.elements as any[];
+  const json = JSON.stringify(elements);
+
+  // 默认页 = 任务页：任务页专属入口在，已删除的概览页引导语不再出现
+  assert.ok(json.includes("看临时池"), "默认应直接渲染任务页");
+  assert.ok(!json.includes("点上面的分组进入"), "概览页已移除");
+
+  // 渲染顺序：统计 → hr → 一级页签 → hr → 二级分组标题 → 操作按钮
+  assert.equal(elements[0].tag, "markdown", "第一块是统计");
+  assert.equal(elements[1].tag, "hr", "统计与页签之间要有一条分割线");
+  const nav = elements[2];
+  assert.equal(nav.tag, "column_set");
+  const labels = (nav.columns as any[]).map((col: any) => col.elements[0].text.content);
+  assert.deepEqual(labels, ["任务", "版本", "任务集", "设置"], "一级分组只有这四项");
+  assert.deepEqual(
+    (nav.columns as any[]).map((col: any) => col.elements[0].type),
+    ["primary", "default", "default", "default"],
+    "只有当前页高亮",
+  );
+  assert.equal(elements[3].tag, "hr", "页签与二级操作之间要有一条分割线");
+  const title = String(elements[4].content ?? "");
+  assert.ok(title.startsWith("**任务** · "), `二级分组标题：${title}`);
+  assert.equal(elements[5].tag, "column_set", "分组标题下面才是操作按钮行");
+
+  // 切到别的页同样成立：页签高亮跟着走，标题跟着变
+  for (const [page, index, label] of [
+    ["versions", 1, "版本"],
+    ["collections", 2, "任务集"],
+    ["settings", 3, "设置"],
+  ] as const) {
+    const other = (buildPoolPanelCard(stats, { page, cwd: "/tmp/ws" }) as any).body.elements as any[];
+    assert.equal(other[2].columns[index].elements[0].type, "primary", `${page} 页签应高亮`);
+    assert.ok(String(other[4].content).startsWith(`**${label}** · `), `${page} 页标题应跟着切`);
   }
 });
