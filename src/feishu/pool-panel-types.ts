@@ -35,6 +35,8 @@ export type PoolPanelStats = {
   collectionCount: number;
   /** 还没归集的任务数（引导用户去任务集页归集） */
   looseCount: number;
+  /** 还在「规划中」、可以直接推进的条数（其余是已推进任务，清单里只读） */
+  planningCount: number;
   /** 现有任务集名称（任务集不属于池）：新建任务时下拉里可选，也可不选 */
   collections?: Array<{ name: string }>;
 };

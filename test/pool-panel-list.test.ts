@@ -10,8 +10,9 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createPlannedTask, readPoolTasks } from "../src/feishu/requirement-pool.ts";
+import { createPlannedTask, moveTaskToCollection, promoteToVersion, readPoolTasks } from "../src/feishu/requirement-pool.ts";
 import { LIST_PAGE_SIZE, handlePoolPanelAction, renderTaskListPanel } from "../src/feishu/pool-panel-actions.ts";
+import { readPoolPanelStats } from "../src/feishu/pool-panel-list.ts";
 import { parsePoolPanelActionValue } from "../src/feishu/pool-panel-card.ts";
 
 const roots: string[] = [];
@@ -211,4 +212,67 @@ test("TC-POOL-114 打开面板 / 返回任务池自动带「全部任务」清�
   // 点过的清单不吃统计：统计里的临时池/版本池条数要同时算进同一张卡
   const stats = String((card.body.elements as any[])[0].content ?? "");
   assert.ok(stats.includes(String(total)), `统计区与清单条数要一致：${stats}`);
+});
+
+test("TC-POOL-129 已推进的任务也出现在「全部任务」里：标阶段、只留详情、不占命令序号", async () => {
+  const root = makePoolWithTasks(2);
+  const now = new Date("2026-12-03T12:30:00.000Z");
+  const moved = readPoolTasks(root)[1];
+  // 「加入任务池」只改 pool 字段，需求一推进就离开规划中 —— 这种任务以前在面板里彻底消失
+  assert.deepEqual(promoteToVersion(root, [moved.id], "1.3.7", now).promoted, [moved.id]);
+
+  const card = await listPanel(root, parsePoolPanelActionValue({ op: "list" })!);
+  const panel = panelOf(card);
+  assert.equal(panel.header.title.content, "全部任务（2 条）", "已推进任务要算进总数");
+
+  // 已推进那行没有推进按钮，taskRowsOf 过滤不到，按文本里的需求ID找
+  const rowOf = (id: string): any =>
+    (panel.elements as any[]).find(
+      (el: any) =>
+        el.tag === "column_set" && String(el.columns?.[0]?.elements?.[0]?.content ?? "").includes(id),
+    );
+  const promotedRow = rowOf(moved.id);
+  assert.ok(promotedRow, "加入任务池且已推进的需求必须在清单里");
+  const promotedText = String(promotedRow.columns[0].elements[0].content);
+  assert.ok(promotedText.includes("· 分析中"), `行里要标出阶段：${promotedText}`);
+  assert.ok(!/^\d+\. /.test(promotedText), "已推进任务不占命令序号");
+  assert.deepEqual(
+    (promotedRow.columns[1].elements as any[]).map((btn: any) => String(btn.text.content)),
+    ["详情"],
+    "已推进任务只留「详情」，不能推进/删除",
+  );
+
+  // 规划中那条不受影响：序号 1、三个按钮都在
+  const planningId = readPoolTasks(root)[0].id;
+  const planningRow = rowOf(planningId);
+  assert.ok(String(planningRow.columns[0].elements[0].content).startsWith("1. "), "规划中仍从 1 开始编号");
+  assert.deepEqual(
+    (planningRow.columns[1].elements as any[]).map((btn: any) => String(btn.text.content)),
+    ["详情", "推进", "删除"],
+  );
+});
+
+test("TC-POOL-130 统计与任务集都算已推进任务，规划中单独列条数", async () => {
+  const root = makePoolWithTasks(1);
+  const now = new Date("2026-12-03T12:40:00.000Z");
+  const only = readPoolTasks(root)[0];
+  const joined = moveTaskToCollection(root, only.id, "v1.3.7", now);
+  assert.ok(joined.ok, joined.error);
+  assert.deepEqual(promoteToVersion(root, [only.id], "1.3.7", now).promoted, [only.id]);
+
+  const stats = readPoolPanelStats(root);
+  assert.equal(stats.planningCount, 0, "已推进任务不算规划中");
+  assert.equal(stats.tempCount + stats.versionCount, 1, "池条数要含已推进任务");
+  assert.equal(stats.looseCount, 0, "已归集的不算未归集");
+
+  // 任务集页：集里那条已推进任务也要算数（黄智样反馈「任务集看不到」）
+  const card = (await handlePoolPanelAction({
+    action: { messageId: "om_x", chatId: "oc_x", operatorOpenId: "ou_x", value: { op: "collections" } } as any,
+    panelAction: { op: "collections" },
+    cwd: workspaceOf(root),
+  })) as any;
+  const json = JSON.stringify(card);
+  assert.ok(json.includes("v1.3.7（1 个任务）"), `集内条数要含已推进任务：${json.slice(0, 400)}`);
+  const summary = String((card.body.elements as any[])[0].content ?? "");
+  assert.ok(summary.includes("规划中 0 条"), `摘要要写出规划中条数：${summary}`);
 });

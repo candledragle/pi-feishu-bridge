@@ -15,6 +15,7 @@ import { loadConfig } from "./config.ts";
 import { ensureCollection, formatCollectionList, readCollections } from "./collections.ts";
 import type { ArgFormData } from "./arg-forms.ts";
 import {
+  allStageTasks,
   createPlannedTask,
   deleteCollection,
   poolRootOf,
@@ -112,7 +113,7 @@ export function renderTaskListPanel(
     page?: PoolPanelPage;
   } = {},
 ): Record<string, unknown> {
-  const all = readPoolTasks(root);
+  const all = allStageTasks(root);
   const { view, page } = buildTaskListView(root, all, options);
   return renderPoolPanel(root, {
     page,
@@ -132,7 +133,8 @@ function renderCollectionsPage(
   cwd: string,
   notice?: PoolPanelNotice,
 ): Record<string, unknown> {
-  const tasks = readPoolTasks(root);
+  // 任务集统计要含已推进任务：否则「加入任务池后已推进」的需求在集里也算成 0 条
+  const tasks = allStageTasks(root);
   const names = readCollections(root).map((item) => item.name);
   const items: PoolPanelViewItem[] = [{ kind: "text", content: formatCollectionList(root, tasks) }];
   for (const name of names) {
@@ -203,7 +205,8 @@ export async function handlePoolPanelAction(input: {
 
   if (panelAction.op === "list") {
     // 不带 pool = 两个池一起看（跨池筛选）；清单组装与首屏共用 buildTaskListView
-    const all = readPoolTasks(root);
+    // 全阶段读：已推进的任务也要出现在「全部任务」里（2026-12-03 黄智样反馈「加入池后看不到」）
+    const all = allStageTasks(root);
     const { view, page } = buildTaskListView(root, all, {
       pool: panelAction.pool,
       offset: panelAction.offset,
