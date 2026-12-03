@@ -33,7 +33,7 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
  */
 const PROBE = `
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { reapDetachedDaemonProcesses } from "./src/adapters/pi/index.ts";
 import { gatewayLockPath, readAllGatewayOwnerPids } from "./src/feishu/gateway-lock.ts";
@@ -116,7 +116,7 @@ function shapeOf(wrapperPid) {
   return {
     wrapper: wrapperPid,
     tail: kids.find((proc) => proc.command.includes("tail -f /dev/null"))?.pid,
-    real: kids.find((proc) => proc.command.includes("fake-pi"))?.pid,
+    real: kids.find((proc) => proc.command.includes("fake-pi") && !proc.command.includes("tail -f /dev/null"))?.pid,
   };
 }
 
@@ -142,7 +142,7 @@ function looksLikeRoot(pid, ext) {
 async function waitForShape(wrapperPid, timeoutMs = 8000) {
   const deadline = Date.now() + timeoutMs;
   let shape = shapeOf(wrapperPid);
-  while ((!shape.tail || !shape.real) && Date.now() < deadline) {
+  while ((!shape.tail || !shape.real || !alive(shape.real)) && Date.now() < deadline) {
     await sleep(100);
     shape = shapeOf(wrapperPid);
   }
@@ -223,6 +223,7 @@ async function waitForChild(parentPid, timeoutMs = 8000) {
       aliveReal: alive(owned.real),
       realCommand: realProc ? realProc.command.slice(0, 160) : null,
       locksRaw,
+      tree: treeOf(owned.wrapper),
     }));
     process.exit(5);
   }
