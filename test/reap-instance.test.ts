@@ -18,7 +18,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -211,7 +211,19 @@ async function waitForChild(parentPid, timeoutMs = 8000) {
   }
   const keepBefore = readAllGatewayOwnerPids();
   if (!keepBefore.includes(owned.real)) {
-    console.error("KEEP_MISSING " + JSON.stringify({ real: owned.real, keep: keepBefore, moduleLocksPath }));
+    // 失败时把「锁里到底有什么、这个 pid 还活着吗」一起打出来：
+    // 否则只有一句 keep 为空，分不清是进程死了、锁没读到，还是 owner 结构不合法。
+    const realProc = listProcesses().find((proc) => proc.pid === owned.real);
+    let locksRaw = "";
+    try { locksRaw = readFileSync(locksPath, "utf8").slice(0, 800); } catch (err) { locksRaw = String(err); }
+    console.error("KEEP_MISSING " + JSON.stringify({
+      real: owned.real,
+      keep: keepBefore,
+      moduleLocksPath,
+      aliveReal: alive(owned.real),
+      realCommand: realProc ? realProc.command.slice(0, 160) : null,
+      locksRaw,
+    }));
     process.exit(5);
   }
 
