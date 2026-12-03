@@ -26,7 +26,8 @@ import {
   promotedTaskList,
   readOwners,
 } from "./requirement-pool.ts";
-import { buildPoolPanelCard, buildPoolPushCard, buildDraftIntakeCard } from "./pool-cards.ts";
+import { buildPoolPushCard, buildDraftIntakeCard } from "./pool-cards.ts";
+import { renderPoolPanel } from "./pool-panel-actions.ts";
 import { buildPoolIntentCard } from "./nl-pool-card.ts";
 import { parsePoolIntent } from "./nl-pool-intent.ts";
 import { isDraftStale, readPoolDraft } from "./pool-draft.ts";
@@ -565,17 +566,8 @@ export class FeishuMessageHandler {
           await transport.replyText(msg.messageId, "当前工作区下没有 知识库/需求池，无法打开任务池面板。");
           return true;
         }
-        const tasks = readPoolTasks(root);
-        const collections = readCollections(root);
-        const card = buildPoolPanelCard({
-          tempCount: tasks.filter((t) => t.pool === "临时池").length,
-          versionCount: tasks.filter((t) => t.pool === "版本池").length,
-          collectionCount: collections.length,
-          looseCount: tasks.filter((t) => !t.collection).length,
-          // 新建任务时可下拉选任务集（可不选）
-          collections: collections.map((c) => ({ name: c.name })),
-          // 带工作区根：面板上的「版本与发版审查」按钮回调时要用它定位需求池
-        }, { cwd });
+        // 面板的统计与卡片组装统一走 renderPoolPanel（与按钮回调就地刷新用同一套）
+        const card = renderPoolPanel(root, { cwd });
         await transport.createCard(msg.chatId, card);
         return true;
       }

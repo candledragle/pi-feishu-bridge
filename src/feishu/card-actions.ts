@@ -21,18 +21,14 @@ import { setRuntimeConfig } from "./runtime-config.ts";
 import { isScheduleActionValue } from "./schedule-cards.ts";
 import {
   buildDraftIntakeCard,
-  buildPoolPanelCard,
-  buildPoolPushCard,
   parseDraftIntakeValue,
   parsePoolPanelActionValue,
   parsePoolPushActionValue,
-  poolHelpText,
 } from "./pool-cards.ts";
-import { formatAllPoolList, formatPoolList, readPoolTasks } from "./requirement-pool.ts";
-import { ensureCollection, formatCollectionList } from "./collections.ts";
+import { handlePoolPanelAction, renderPoolPanel } from "./pool-panel-actions.ts";
 import { createPlannedTask, poolRootOf, promoteToVersion } from "./requirement-pool.ts";
 import { provisionGroupsFor } from "./message-handler.ts";
-import { isVersionClosed, openVersionNames } from "./versions.ts";
+import { isVersionClosed } from "./versions.ts";
 import { buildArgFormCommand, isArgFormKind } from "./arg-forms.ts";
 import { readPoolIntentForm } from "./nl-pool-intent.ts";
 import { parsePoolCommand, runPoolCommand } from "./requirement-pool.ts";
@@ -323,75 +319,27 @@ export function createCardActionHandler(
       return;
     }
 
+    // 推进卡片上的「返回任务池」：把同一张卡换回面板（不另发消息）
+    if ((action.value as Record<string, unknown> | undefined)?.op === "back-to-pool") {
+      const root = poolRootOf(process.cwd());
+      if (!root) return undefined;
+      return renderPoolPanel(root, { cwd: process.cwd() });
+    }
+
     // 任务池面板（/pool）：新建任务 / 看池 / 打开推进卡片 / 命令说明
+    // 2026-12-03 起全部**就地刷新原卡片**（以前每种操作都另发一条消息，点几下就刷屏），
+    // 结果区用折叠面板挂在按钮下方，所以这里直接 return 卡片而不是发文本。
     const panelAction = parsePoolPanelActionValue(action.value, action.formValue);
     if (panelAction) {
-      if (!transport) return;
       const root = poolRootOf(process.cwd());
       if (!root) {
-        await transport.sendText(action.chatId, "当前工作区下没有 知识库/需求池，无法操作任务池。");
-        return;
-      }
-      if (panelAction.op === "list") {
-        // 不带 pool = 两个池一起看（跨池筛选）
-        const text = panelAction.pool
-          ? formatPoolList(panelAction.pool, readPoolTasks(root, panelAction.pool), root)
-          : formatAllPoolList(readPoolTasks(root));
-        await transport.sendText(action.chatId, text);
-        return;
-      }
-      if (panelAction.op === "collections") {
-        // 看任务集：池里没任务时也能确认集建过没有（用户反馈「两个池子都看不到任务集」）
-        await transport.sendText(action.chatId, formatCollectionList(root, readPoolTasks(root)));
-        return;
-      }
-      if (panelAction.op === "collection-new") {
-        // 任务集与池解耦（2026-12-03）：建集只给名字，不再有「挂在哪个池」
-        const created = ensureCollection(root, panelAction.name, new Date());
-        await transport.sendText(
-          action.chatId,
-          created.ok
-            ? created.created
-              ? `已建任务集「${panelAction.name.trim()}」（独立分组，可加任意池的任务）。归集用 /task-move <序号|任务ID> <任务集>`
-              : `任务集「${panelAction.name.trim()}」已存在，不用重复建`
-            : `建任务集失败：${created.error}`,
-        );
-        debugLog("feishu.pool.panel_collection_new", {
-          ok: created.ok,
-          created: created.created,
-        });
-        return;
-      }
-      if (panelAction.op === "help") {
-        await transport.sendText(action.chatId, poolHelpText());
-        return;
-      }
-      if (panelAction.op === "push-card") {
-        const card = buildPoolPushCard(readPoolTasks(root), openVersionNames(root));
-        if (!card) {
-          await transport.sendText(action.chatId, "规划中没有可推进的任务。先在面板里建一条。");
-          return;
+        // 连需求池都找不到时没卡片可刷，只能回一句文本
+        if (transport && action.chatId) {
+          await transport.sendText(action.chatId, "当前工作区下没有 知识库/需求池，无法操作任务池。");
         }
-        await transport.createCard(action.chatId, card);
-        return;
+        return undefined;
       }
-      // op === "new"：直接建一条规划中任务（任务集可选，空串 = 不归集）
-      const created = createPlannedTask(root, {
-        desc: panelAction.desc,
-        pool: panelAction.pool,
-        collection: panelAction.collection,
-        requester: action.operatorOpenId,
-        requesterName: await resolveUserName(action.operatorOpenId, loadConfig()),
-        now: new Date(),
-      });
-      await transport.sendText(
-        action.chatId,
-        created.ok
-          ? `已加入${panelAction.pool}${panelAction.collection ? `（任务集：${panelAction.collection}）` : ""}：${created.id}\n状态：规划中（点「推进到版本」或用 /pool-push 推进）`
-          : `建任务失败：${created.error}`,
-      );
-      debugLog("feishu.pool.panel_new", { ok: created.ok, id: created.id, collection: panelAction.collection });
-      return;
+      return await handlePoolPanelAction({ action, panelAction, cwd: process.cwd() });
     }
 
     // 任务池「推进到版本」卡片提交：表单字段在 formValue 里（飞书 form_submit 的形态）

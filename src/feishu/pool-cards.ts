@@ -84,51 +84,79 @@ export function buildPoolPushCard(tasks: PoolTask[], openVersions: string[] = []
     ? `已预选最近进行中的版本 ${defaultVersion}；要开新版本就在下面的输入框里填新的版本号（手填优先）。`
     : "填写版本号后提交（推进时会自动登记该版本为进行中）。";
   return {
-    config: { wide_screen_mode: true },
+    // 2026-12-03 与面板卡一起升到 2.0：面板会在原消息里把它换出来（回调返回卡片 = 原地更新），
+    // 2.0 卡被 v1 返回值替换会被飞书拒（200830/200671），所以这里必须同版本。
+    schema: "2.0",
+    config: { wide_screen_mode: true, update_multi: true },
     header: {
       template: "blue",
       title: { tag: "plain_text", content: "推进任务到版本" },
     },
-    elements: [
-      {
-        tag: "markdown",
-        content: `勾选要推进的${PLANNING_STAGE_DIR}任务，选定版本号后提交；推进后状态变为「分析中」并自动建群。${more}`,
-      },
-      { tag: "markdown", content: versionHint },
-      { tag: "hr" },
-      {
-        tag: "form",
-        name: "pool_push_form",
-        elements: [
-          {
-            tag: "multi_select_static",
-            name: "ids",
-            placeholder: { tag: "plain_text", content: "选择任务" },
-            required: true,
-            options,
-          },
-          ...versionPicker,
-          {
-            tag: "input",
-            name: "version",
-            // 非必填：选了下拉就够；但两个都空时回调侧会提示「版本号必填」，不会静默推进
-            placeholder: {
-              tag: "plain_text",
-              content: defaultVersion ? `新版本号，例如 1.2.0（留空用 ${defaultVersion}）` : "版本号，例如 1.2.0",
+    body: {
+      elements: [
+        {
+          tag: "markdown",
+          content: `勾选要推进的${PLANNING_STAGE_DIR}任务，选定版本号后提交；推进后状态变为「分析中」并自动建群。${more}`,
+        },
+        { tag: "markdown", content: versionHint },
+        {
+          tag: "form",
+          name: "pool_push_form",
+          elements: [
+            {
+              tag: "multi_select_static",
+              name: "ids",
+              placeholder: { tag: "plain_text", content: "选择任务" },
+              required: true,
+              options,
             },
-            max_length: 20,
-            required: false,
-          },
-          {
-            tag: "button",
-            name: "submit",
-            text: { tag: "plain_text", content: "确认推进" },
-            type: "primary",
-            action_type: "form_submit",
-          },
-        ],
-      },
-    ],
+            ...versionPicker,
+            {
+              tag: "input",
+              name: "version",
+              // 非必填：选了下拉就够；但两个都空时回调侧会提示「版本号必填」，不会静默推进
+              placeholder: {
+                tag: "plain_text",
+                content: defaultVersion ? `新版本号，例如 1.2.0（留空用 ${defaultVersion}）` : "版本号，例如 1.2.0",
+              },
+              max_length: 20,
+              required: false,
+            },
+            {
+              tag: "button",
+              name: "submit",
+              text: { tag: "plain_text", content: "确认推进" },
+              type: "primary",
+              // action_type 是 2.0 仍在沿用的「历史属性」，form_action_type 是 2.0 写法，两个都写
+              action_type: "form_submit",
+              form_action_type: "submit",
+            },
+          ],
+        },
+        // 「返回任务池」放在 form 外面：form 内的按钮会连带提交表单，不能当导航用
+        {
+          tag: "column_set",
+          flex_mode: "flow",
+          background_style: "default",
+          columns: [
+            {
+              tag: "column",
+              width: "auto",
+              weight: 1,
+              vertical_align: "center",
+              elements: [
+                {
+                  tag: "button",
+                  text: { tag: "plain_text", content: "返回任务池" },
+                  type: "default",
+                  behaviors: [{ type: "callback", value: { op: "back-to-pool" } }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
   };
 }
 

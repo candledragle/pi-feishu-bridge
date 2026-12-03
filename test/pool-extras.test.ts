@@ -29,7 +29,7 @@ function task(i: number): PoolTask {
 test("TC-POOL-12 勾选卡片：表单含多选/版本号/提交按钮，且选项不超过上限", () => {
   const card = buildPoolPushCard([task(1), task(2)]) as any;
   assert.ok(card);
-  const form = card.elements.find((e: any) => e.tag === "form");
+  const form = card.body.elements.find((e: any) => e.tag === "form");
   assert.ok(form, "必须用 form 容器，否则提交拿不到表单字段");
   const names = form.elements.map((e: any) => e.name);
   assert.deepEqual(names, ["ids", "version", "submit"]);
@@ -41,13 +41,13 @@ test("TC-POOL-12 勾选卡片：表单含多选/版本号/提交按钮，且选�
   assert.equal(form.elements[2].action_type, "form_submit");
 
   const many = buildPoolPushCard(Array.from({ length: MAX_CARD_TASKS + 5 }, (_, i) => task(i + 1))) as any;
-  const manyForm = many.elements.find((e: any) => e.tag === "form");
+  const manyForm = many.body.elements.find((e: any) => e.tag === "form");
   assert.equal(manyForm.elements[0].options.length, MAX_CARD_TASKS);
   assert.equal(buildPoolPushCard([]), undefined, "没有任务不该发空白卡片");
 });
 
 test("TC-POOL-96 推进卡片版本号：下拉预选最近版本、手填优先、两者都空不认", () => {
-  const form = (card: any) => card.elements.find((e: any) => e.tag === "form");
+  const form = (card: any) => card.body.elements.find((e: any) => e.tag === "form");
 
   // 有进行中版本：多出一个下拉，并且预选第一个（openVersionNames 已排好序）
   const card = buildPoolPushCard([task(1)], ["1.6.0", "1.5.0"]) as any;
