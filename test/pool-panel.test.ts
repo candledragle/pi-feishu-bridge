@@ -27,13 +27,13 @@ import {
 const roots: string[] = [];
 
 test("TC-POOL-94 面板新建任务可选任务集，不选则不归集", () => {
-  // 有任务集：下拉里先放「不归集」，再列现有集（标出所属池）
+  // 有任务集：下拉里先放「不归集」，再列现有集（集不属于池，只显示集名）
   const card = buildPoolPanelCard({
     tempCount: 1,
     versionCount: 0,
     collectionCount: 1,
     looseCount: 0,
-    collections: [{ name: "测试集", pool: "临时池" }],
+    collections: [{ name: "测试集" }],
   });
   const form = (card.elements as any[]).find((el) => el.name === "pool_new_form");
   assert.ok(form, "缺新建任务表单");
@@ -43,7 +43,7 @@ test("TC-POOL-94 面板新建任务可选任务集，不选则不归集", () => 
     (select.options as any[]).map((opt) => opt.value),
     ["__none__", "测试集"],
   );
-  assert.equal(select.options[1].text.content, "测试集（临时池）", "选项带所属池，避免同名集选错");
+  assert.equal(select.options[1].text.content, "测试集", "集名全局唯一，不再带池后缀");
 
   // 不选 = 不归集（显式标记与空值都归成空串）
   assert.deepEqual(parsePoolPanelActionValue({ op: "new" }, { desc: "X", collection: "__none__" }), {
@@ -133,8 +133,9 @@ test("TC-POOL-30 面板卡片：有新建表单 + 五个按钮", () => {
   const colInput = (colForm as any).elements.find((el: any) => el.tag === "input");
   assert.equal(colInput.name, "collection_name");
   assert.equal(colInput.max_length, 30, "集名上限与 ensureCollection 保持一致（30 字）");
+  // 任务集与池解耦：建集表单里不再有「挂在哪个池」的下拉
   const colSelect = (colForm as any).elements.find((el: any) => el.tag === "select_static");
-  assert.equal(colSelect.name, "collection_pool", "池字段必须与建任务的 pool 分开命名");
+  assert.equal(colSelect, undefined, "建任务集表单不应再有池下拉");
   assert.equal((colForm as any).elements.at(-1).value.op, "collection-new");
 });
 
@@ -230,22 +231,22 @@ test("TC-POOL-35 命令说明覆盖面板与撤销", () => {
 test("TC-POOL-36 面板回调解析：看任务集 / 建任务集（含空名）", () => {
   // 「看任务集」不带参数
   assert.deepEqual(parsePoolPanelActionValue({ op: "collections" }), { op: "collections" });
-  // 建任务集：集名去空白、池缺省落临时池
+  // 建任务集：集名去空白；旧卡片残留的 collection_pool 字段被忽略（任务集不属于池）
   assert.deepEqual(
     parsePoolPanelActionValue(
       { op: "collection-new" },
       { collection_name: "  测试集 ", collection_pool: "版本池" },
     ),
-    { op: "collection-new", pool: "版本池", name: "测试集" },
+    { op: "collection-new", name: "测试集" },
   );
   assert.deepEqual(
     parsePoolPanelActionValue({ op: "collection-new" }, { collection_name: "测试集" }),
-    { op: "collection-new", pool: "临时池", name: "测试集" },
+    { op: "collection-new", name: "测试集" },
   );
   // 空名字不能返回 undefined（否则点了按钮什么反应都没有），要交给上层报错
   assert.deepEqual(
     parsePoolPanelActionValue({ op: "collection-new" }, { collection_name: "   " }),
-    { op: "collection-new", pool: "临时池", name: "" },
+    { op: "collection-new", name: "" },
   );
   // 超长集名按 30 字截断，避免写进 任务集.json 后被 ensureCollection 拒
   const long = parsePoolPanelActionValue(
@@ -257,13 +258,13 @@ test("TC-POOL-36 面板回调解析：看任务集 / 建任务集（含空名）
 
 test("TC-POOL-37 池里没任务时，清单也要露出任务集", () => {
   const root = makePool();
-  assert.equal(ensureCollection(root, "测试集", "临时池", NOW).created, true);
+  assert.equal(ensureCollection(root, "测试集", NOW).created, true);
   // 传了 poolRoot：空池也要带出集名，否则「建过集却哪儿都看不到」
   const text = formatPoolList("临时池", [], root);
   assert.ok(text.includes("暂无任务"), text);
   assert.ok(text.includes("测试集"), text);
   // 不传 poolRoot 保持旧文案，老调用点与老断言不受影响
   assert.equal(formatPoolList("临时池", []), "临时池 · 暂无任务。");
-  // 另一个池没建集，不跟着刷
-  assert.ok(!formatPoolList("版本池", [], root).includes("测试集"));
+  // 集不属于池：另一个池的空清单也会列出同一个集（这是本次改造的预期行为）
+  assert.ok(formatPoolList("版本池", [], root).includes("测试集"));
 });

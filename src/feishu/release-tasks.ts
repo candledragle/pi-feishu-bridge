@@ -93,10 +93,10 @@ export function readReleaseTasks(poolRoot: string): ReleaseTask[] {
   return out;
 }
 
-/** 版本池里「名字就是版本号形态」的任务集（原样返回，成员校验要用原始集名） */
+/** 名字是版本号形态的任务集（原样返回，成员校验要用原始集名；任务集已不属于池，不再按池筛选） */
 export function versionCollectionNames(poolRoot: string): string[] {
   return readCollections(poolRoot)
-    .filter((c) => c.pool === "版本池" && VERSION_NAME_PATTERN.test(c.name))
+    .filter((c) => VERSION_NAME_PATTERN.test(c.name))
     .map((c) => c.name);
 }
 

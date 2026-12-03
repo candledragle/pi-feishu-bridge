@@ -1,6 +1,6 @@
 /**
- * 任务集（第三层）用例：池 → 任务集 → 任务。
- * 覆盖：命令解析、建集、任务归集、任务集整体换池、清单文案。
+ * 任务集用例（2026-12-03 口径：任务集是独立分组，不属于任何池）。
+ * 覆盖：命令解析、建集、任务归集（可跨池）、集下任务整体换池、清单文案。
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -43,17 +43,14 @@ test.after(() => {
 
 const NOW = new Date("2026-12-01T02:00:00.000Z");
 
-test("TC-POOL-19 四层命令解析：建集/列集/任务归集/集换池", () => {
+test("TC-POOL-19 命令解析：建集/列集/任务归集/集换池（任务集不属于池）", () => {
+  // 任务集与池解耦（2026-12-03）：集名不再解析尾部池名，整段都是集名
+  assert.deepEqual(parsePoolCommand("/collection-new 1.4.0"), { kind: "collection-new", name: "1.4.0" });
+  assert.deepEqual(parsePoolCommand("/collection-new 线上问题"), { kind: "collection-new", name: "线上问题" });
+  // 名字真叫「版本池」也照原样建，不再被当成字段剥掉
   assert.deepEqual(parsePoolCommand("/collection-new 1.4.0 版本池"), {
     kind: "collection-new",
-    name: "1.4.0",
-    pool: "版本池",
-  });
-  // 池缺省为临时池
-  assert.deepEqual(parsePoolCommand("/collection-new 线上问题"), {
-    kind: "collection-new",
-    name: "线上问题",
-    pool: "临时池",
+    name: "1.4.0 版本池",
   });
   assert.deepEqual(parsePoolCommand("/collection-list"), { kind: "collection-list" });
   // 任务集名字可以带空格
@@ -67,13 +64,6 @@ test("TC-POOL-19 四层命令解析：建集/列集/任务归集/集换池", () 
     collection: "1.4.0 灰度",
     pool: "版本池",
   });
-  // 集名允许带空格：末尾不是池名时整段都是名字（口径 2026-12-01 统一，见 TC-POOL-85）
-  // 注意：池名写错时会被当成名字的一部分（「X 不存在池」这个集），在 /collection-list 里看得见、可改名
-  assert.deepEqual(parsePoolCommand("/collection-new X 不存在池"), {
-    kind: "collection-new",
-    name: "X 不存在池",
-    pool: "临时池",
-  });
   // 缺参数、无前导斜杠都不认
   assert.equal(parsePoolCommand("/collection-move X 不存在池"), undefined);
   assert.equal(parsePoolCommand("/task-move R-1"), undefined);
@@ -84,47 +74,51 @@ test("TC-POOL-19 四层命令解析：建集/列集/任务归集/集换池", () 
   assert.equal(routed?.name, "requirement-pool");
 });
 
-test("TC-POOL-20 建任务集：重复建不报错，同名跨池要报错", () => {
+test("TC-POOL-20 建任务集：重复建不报错，集记录上不再有池归属", () => {
   const root = makePool();
-  const first = ensureCollection(root, "1.4.0", "版本池", NOW);
+  const first = ensureCollection(root, "1.4.0", NOW);
   assert.deepEqual(first, { ok: true, created: true });
-  const again = ensureCollection(root, "1.4.0", "版本池", NOW);
+  const again = ensureCollection(root, "1.4.0", NOW);
   assert.deepEqual(again, { ok: true, created: false });
-  const crossPool = ensureCollection(root, "1.4.0", "临时池", NOW);
-  assert.equal(crossPool.ok, false);
-  assert.ok((crossPool.error ?? "").includes("collection-move"));
   assert.equal(readCollections(root).length, 1);
-  assert.equal(findCollection(root, "1.4.0")?.pool, "版本池");
+  const record = findCollection(root, "1.4.0");
+  assert.ok(record);
+  // 集只记名字与创建时间：老数据里的 pool 字段读出来会被丢掉
+  assert.deepEqual(Object.keys(record).sort(), ["created_at", "name"]);
   // 空名字与超长名字直接拒
-  assert.equal(ensureCollection(root, "   ", "版本池", NOW).ok, false);
-  assert.equal(ensureCollection(root, "长".repeat(31), "版本池", NOW).ok, false);
+  assert.equal(ensureCollection(root, "   ", NOW).ok, false);
+  assert.equal(ensureCollection(root, "长".repeat(31), NOW).ok, false);
 });
 
-test("TC-POOL-21 任务归集：移到任意任务集，集不存在自动建", () => {
+test("TC-POOL-21 任务归集：集不存在自动建，同一个集可装两个池的任务", () => {
   const root = makePool();
-  const task = createPlannedTask(root, { desc: "登录页优化", pool: "版本池", now: NOW });
-  assert.ok(task.id && task.dir);
+  const a = createPlannedTask(root, { desc: "登录页优化", pool: "版本池", now: NOW });
+  assert.ok(a.id && a.dir);
 
-  const moved = moveTaskToCollection(root, task.id!, "1.4.0 灰度", NOW);
+  const moved = moveTaskToCollection(root, a.id!, "1.4.0 灰度", NOW);
   assert.equal(moved.ok, true);
   assert.equal(moved.createdCollection, true);
-  const manifest = JSON.parse(readFileSync(join(task.dir!, "manifest.json"), "utf8"));
+  const manifest = JSON.parse(readFileSync(join(a.dir!, "manifest.json"), "utf8"));
   assert.equal(manifest.collection, "1.4.0 灰度");
-  // 自动建出来的集，池跟随任务
-  assert.equal(findCollection(root, "1.4.0 灰度")?.pool, "版本池");
+  // 归集不改编任务自己的池
+  assert.equal(manifest.pool, "版本池");
 
-  // 再移一次到另一个集（已存在）
-  ensureCollection(root, "下个版本", "版本池", NOW);
-  const moved2 = moveTaskToCollection(root, task.id!, "下个版本", NOW);
+  // 同一个集再装一个临时池的任务：集可跨池，这是本次改造的核心语义
+  const b = createPlannedTask(root, { desc: "支付回调", pool: "临时池", now: NOW });
+  const moved2 = moveTaskToCollection(root, b.id!, "1.4.0 灰度", NOW);
   assert.equal(moved2.ok, true);
   assert.equal(moved2.createdCollection, false);
+  const grouped = readPoolTasks(root).filter((t) => t.collection === "1.4.0 灰度");
+  assert.equal(grouped.length, 2);
+  assert.equal(grouped.filter((t) => t.pool === "版本池").length, 1);
+  assert.equal(grouped.filter((t) => t.pool === "临时池").length, 1);
 
   // 任务不在池里（ID 不存在）
-  const missing = moveTaskToCollection(root, "R-不存在", "下个版本", NOW);
+  const missing = moveTaskToCollection(root, "R-不存在", "1.4.0 灰度", NOW);
   assert.equal(missing.ok, false);
 });
 
-test("TC-POOL-22 任务集换池：集与其下所有任务一起换", () => {
+test("TC-POOL-22 任务集换池：集下任务整体换池，集本身不属于池", () => {
   const root = makePool();
   const a = createPlannedTask(root, { desc: "任务A", pool: "临时池", now: NOW });
   const b = createPlannedTask(root, { desc: "任务B", pool: "临时池", now: NOW });
@@ -134,14 +128,18 @@ test("TC-POOL-22 任务集换池：集与其下所有任务一起换", () => {
   const moved = moveCollectionToPool(root, "线上问题", "版本池", NOW);
   assert.equal(moved.ok, true);
   assert.equal(moved.moved, 2);
-  assert.equal(findCollection(root, "线上问题")?.pool, "版本池");
   const tasks = readPoolTasks(root);
   assert.equal(tasks.filter((t) => t.pool === "版本池").length, 2);
+  // 集记录没被删除，也没长出 pool 字段
+  assert.ok(findCollection(root, "线上问题"));
+  // 再换一次：本来就在版本池，返回 already 而不是 moved 0
+  const again = moveCollectionToPool(root, "线上问题", "版本池", NOW);
+  assert.deepEqual(again, { ok: true, moved: 0, already: true });
   // 集不存在
   assert.equal(moveCollectionToPool(root, "不存在的集", "版本池", NOW).ok, false);
 });
 
-test("TC-POOL-23 清单文案：显示所属任务集与未归集，集清单独列", () => {
+test("TC-POOL-23 清单文案：集平铺不按池分组，未归集单列", () => {
   const root = makePool();
   const loose = createPlannedTask(root, { desc: "没归集的", pool: "临时池", now: NOW });
   const grouped = createPlannedTask(root, { desc: "归集的", pool: "临时池", now: NOW });
@@ -153,12 +151,13 @@ test("TC-POOL-23 清单文案：显示所属任务集与未归集，集清单独
   assert.ok(listText.includes(loose.id!));
 
   const collectionText = formatCollectionList(root, readPoolTasks(root));
-  assert.ok(collectionText.includes("【临时池】"));
-  assert.ok(collectionText.includes("线上问题（1 个任务）"));
-  assert.ok(collectionText.includes("未归集：1 个任务"));
+  // 集不属于池，清单里不再有「【临时池】」这类分组头
+  assert.ok(!collectionText.includes("【临时池】"), collectionText);
+  assert.ok(collectionText.includes("线上问题（1 个任务）"), collectionText);
+  assert.ok(collectionText.includes("未归集：1 个任务"), collectionText);
 });
 
-test("TC-POOL-24 runPoolCommand 串起来：建集 → 归集 → 换池 → 列集", () => {
+test("TC-POOL-24 runPoolCommand 串起来：建集 → 归集 → 集下任务换池 → 列集", () => {
   const base = mkdtempSync(join(tmpdir(), "pi-collection-cwd-"));
   roots.push(base);
   const root = join(base, "知识库", "需求池");
@@ -171,13 +170,13 @@ test("TC-POOL-24 runPoolCommand 串起来：建集 → 归集 → 换池 → 列
   assert.ok(id, "要从回复里拿到需求ID");
 
   assert.ok(
-    runPoolCommand(base, { kind: "collection-new", name: "线上问题", pool: "临时池" }).includes("已新建任务集"),
+    runPoolCommand(base, { kind: "collection-new", name: "线上问题" }).includes("已新建任务集"),
   );
   assert.ok(
     runPoolCommand(base, { kind: "task-move", id: id!.split("\n")[0], collection: "线上问题" }).includes("已把"),
   );
   const moved = runPoolCommand(base, { kind: "collection-move", collection: "线上问题", pool: "版本池" });
-  assert.ok(moved.includes("其下 1 个任务一并换池"), moved);
+  assert.ok(moved.includes("下的 1 个任务移到版本池"), moved);
   const listed = runPoolCommand(base, { kind: "collection-list" });
-  assert.ok(listed.includes("【版本池】"), listed);
+  assert.ok(listed.includes("线上问题"), listed);
 });

@@ -46,7 +46,7 @@ export function isArgFormKind(value: string): value is ArgFormKind {
 export const MAX_FORM_TASKS = 40;
 export const MAX_FORM_ITEMS = 20;
 
-export type ArgFormCollection = { name: string; pool: string };
+export type ArgFormCollection = { name: string };
 export type ArgFormVersion = { name: string; state: string };
 export type ArgFormPromoted = { id: string; name: string; stage: string };
 
@@ -61,10 +61,10 @@ export type ArgFormData = {
 const FORM_META: Record<ArgFormKind, { title: string; hint: string }> = {
   "pool-move": { title: "任务换池", hint: "选一个规划中的任务，再选目标池。" },
   "task-move": { title: "任务归集", hint: "选一个规划中的任务，再选任务集（没有就先去建）。" },
-  "collection-move": { title: "任务集换池", hint: "选任务集与目标池，集下任务会一起换池。" },
+  "collection-move": { title: "任务集换池", hint: "选任务集与目标池，该集下的任务会一起换池（任务集本身不属于池）。" },
   "collection-rename": { title: "任务集改名", hint: "选任务集，填新名字（≤30 字）。" },
   "collection-delete": { title: "删除任务集", hint: "选任务集与删除方式；强删只把任务退回未归集，不删任务。" },
-  "collection-new": { title: "新建任务集", hint: "填集名（≤30 字）并选它属于哪个池。" },
+  "collection-new": { title: "新建任务集", hint: "填集名（≤30 字）。任务集是独立分组，不属于任何池。" },
   "pool-undo": { title: "撤销推进", hint: "选一个已推进的任务，退回「规划中」并清空版本信息。" },
   "version-new": { title: "新建版本", hint: "填版本号（如 1.4.0），之后可往这个版本推进任务。" },
   "version-close": { title: "关闭版本", hint: "选一个进行中的版本；关掉后不能再往里推进。" },
@@ -134,13 +134,13 @@ export function buildArgFormCard(
     }
     case "collection-move":
     case "collection-rename": {
-      const options = data.collections.slice(0, MAX_FORM_ITEMS).map((item) => plainOption(`${item.name}（${item.pool}）`, item.name));
+      const options = data.collections.slice(0, MAX_FORM_ITEMS).map((item) => plainOption(item.name, item.name));
       if (options.length === 0) return undefined;
       select = { tag: "select_static", name: "v1", placeholder: { tag: "plain_text", content: "选任务集" }, options, required: true };
       break;
     }
     case "collection-delete": {
-      const options = data.collections.slice(0, MAX_FORM_ITEMS).map((item) => plainOption(`${item.name}（${item.pool}）`, item.name));
+      const options = data.collections.slice(0, MAX_FORM_ITEMS).map((item) => plainOption(item.name, item.name));
       if (options.length === 0) return undefined;
       select = { tag: "select_static", name: "v1", placeholder: { tag: "plain_text", content: "选任务集" }, options, required: true };
       break;
@@ -164,13 +164,13 @@ export function buildArgFormCard(
   if (select) elements.push(select);
 
   // 第二参数：池 / 任务集 / 删除方式
-  if (kind === "pool-move" || kind === "collection-move" || kind === "collection-new") {
+  if (kind === "pool-move" || kind === "collection-move") {
     elements.push({
       tag: "select_static",
       name: "v2",
       placeholder: { tag: "plain_text", content: "选目标池（默认临时池）" },
       options: [plainOption("临时池", "临时池"), plainOption("版本池", "版本池")],
-      required: kind !== "collection-new",
+      required: true,
     });
   }
   if (kind === "task-move") {

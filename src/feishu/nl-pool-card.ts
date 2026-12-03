@@ -18,8 +18,8 @@ const NO_VERSION = "__skip__";
 const MAX_OPTIONS = 20;
 
 export type PoolIntentCardContext = {
-  /** 已登记的任务集（名称 + 池），用于下拉 */
-  collections: Array<{ name: string; pool: string }>;
+  /** 已登记的任务集名称（任务集不属于池），用于下拉 */
+  collections: Array<{ name: string }>;
   /** 进行中的版本名（从新到旧） */
   versions: string[];
   /** 本次对话是私聊还是群聊：决定确认后建群时拉不拉全公司 */
@@ -47,7 +47,7 @@ function collectionSelect(intent: PoolIntent, ctx: PoolIntentCardContext) {
   for (const item of ctx.collections) {
     if (values.length >= MAX_OPTIONS) break;
     if (seen.has(item.name)) continue;
-    values.push({ label: `${item.name}（${item.pool}）`, value: item.name });
+    values.push({ label: item.name, value: item.name });
     seen.add(item.name);
   }
   const initial = intent.collection && seen.has(intent.collection) ? intent.collection : NO_COLLECTION;

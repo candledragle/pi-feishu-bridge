@@ -1,25 +1,28 @@
 /**
- * 任务集（第三层）：任务池 → 任务集 → 任务。
+ * 任务集：与任务池并列的独立概念。
  *
- * 设计口径（2026-12-01 用户定）：
- * - 任务池只有两个：临时池 / 版本池；
- * - 任务集挂在某个池下，名字在同一池内唯一，可以整体换池；
- * - 任务（= 一个需求）挂在某个任务集下，可以移动到任意任务集；
+ * 设计口径（2026-12-03 用户定，替换 2026-12-01 的「池 → 集 → 任务」三层）：
+ * - 任务池只有两个：临时池 / 版本池，池里有该池的全部任务；
+ * - 任务集**不属于任何池**，是独立分组：可以把任意池的任务加进同一个集；
+ * - 一个任务同一时刻只属于一个任务集（manifest 的 `collection` 单值）；
+ * - 系统允许多个任务集，名字全局唯一；
  * - 任务集本身不建目录：清单存在 `知识库/需求池/任务集.json`，任务靠 manifest 的 `collection` 字段归属。
  *   这样「空任务集」也能存在（只靠 manifest 聚合做不到这一点）。
+ *
+ * 存量兼容：旧清单里每个集带 `pool` 字段。读取时忽略该字段（不报错、不迁移写回），
+ * 下一次写入自然只保留 name / created_at；旧的 `manifest.collection` 值照常可用。
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { debugLog } from "./debug.ts";
-import { PLANNING_STAGE_DIR, POOL_VALUES, UNASSIGNED_COLLECTION, type PoolName } from "./pool-types.ts";
+import { PLANNING_STAGE_DIR } from "./pool-types.ts";
 
 /** 任务集清单文件名（放在需求池根目录） */
 export const COLLECTION_STORE = "任务集.json";
 
-/** 一个任务集：名字 + 所属池 + 建立时间 */
+/** 一个任务集：只有名字与建立时间，不再有「所属池」 */
 export type CollectionRecord = {
   name: string;
-  pool: PoolName;
   created_at: string;
 };
 
@@ -27,26 +30,30 @@ export function collectionsFile(poolRoot: string): string {
   return join(poolRoot, COLLECTION_STORE);
 }
 
-/** 读任务集清单；文件不存在或坏 JSON 都按空数组处理（首次使用很正常） */
+/**
+ * 读任务集清单；文件不存在或坏 JSON 都按空数组处理（首次使用很正常）。
+ * 旧数据的 `pool` 字段直接丢弃 —— 任务集已与池解耦，保留它只会让后续判断重新带上池归属。
+ */
 export function readCollections(poolRoot: string): CollectionRecord[] {
   const file = collectionsFile(poolRoot);
   if (!existsSync(file)) return [];
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
     if (!Array.isArray(parsed)) return [];
-    return parsed
-      .map((raw) => {
-        const item = (raw ?? {}) as Record<string, unknown>;
-        const name = typeof item.name === "string" ? item.name.trim() : "";
-        const pool = item.pool as PoolName;
-        if (!name || !POOL_VALUES.includes(pool)) return undefined;
-        return {
-          name,
-          pool,
-          created_at: typeof item.created_at === "string" ? item.created_at : "",
-        } satisfies CollectionRecord;
-      })
-      .filter((x): x is CollectionRecord => Boolean(x));
+    const seen = new Set<string>();
+    const items: CollectionRecord[] = [];
+    for (const raw of parsed) {
+      const item = (raw ?? {}) as Record<string, unknown>;
+      const name = typeof item.name === "string" ? item.name.trim() : "";
+      // 名字为空的记录没有意义；重名只保留第一条，避免面板出现两个同名集
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      items.push({
+        name,
+        created_at: typeof item.created_at === "string" ? item.created_at : "",
+      });
+    }
+    return items;
   } catch (err) {
     debugLog("feishu.collection.read_failed", { error: err instanceof Error ? err.message : String(err) });
     return [];
@@ -73,92 +80,68 @@ export function writeCollectionsSafe(poolRoot: string, items: CollectionRecord[]
   }
 }
 
-/** 按名字找任务集（池子上可再过滤） */
-export function findCollection(
-  poolRoot: string,
-  name: string,
-  pool?: PoolName,
-): CollectionRecord | undefined {
-  return readCollections(poolRoot).find((c) => c.name === name && (!pool || c.pool === pool));
+/** 按名字找任务集（名字全局唯一，不再按池过滤） */
+export function findCollection(poolRoot: string, name: string): CollectionRecord | undefined {
+  return readCollections(poolRoot).find((c) => c.name === name);
 }
 
-/** 建任务集：已存在同名（同池）直接返回，不报错 */
+/** 建任务集：已存在同名直接返回，不报错 */
 export function ensureCollection(
   poolRoot: string,
   name: string,
-  pool: PoolName,
   now: Date,
 ): { ok: boolean; created: boolean; error?: string } {
   const trimmed = name.trim();
   if (!trimmed) return { ok: false, created: false, error: "任务集名字不能为空" };
   if (trimmed.length > 30) return { ok: false, created: false, error: "任务集名字最长 30 个字符" };
   const all = readCollections(poolRoot);
-  if (all.some((c) => c.name === trimmed && c.pool === pool)) {
+  if (all.some((c) => c.name === trimmed)) {
     return { ok: true, created: false };
   }
-  if (all.some((c) => c.name === trimmed)) {
-    // 同一个集不允许同时挂在两个池下：名字全局唯一，要换池请用 /collection-move
-    return {
-      ok: false,
-      created: false,
-      error: `任务集「${trimmed}」已存在（属于${all.find((c) => c.name === trimmed)?.pool}），要换池请用 /collection-move`,
-    };
-  }
-  all.push({ name: trimmed, pool, created_at: now.toISOString() });
+  all.push({ name: trimmed, created_at: now.toISOString() });
   try {
     writeCollectionsSafe(poolRoot, all);
   } catch (err) {
     return { ok: false, created: false, error: err instanceof Error ? err.message : String(err) };
   }
-  debugLog("feishu.collection.created", { name: trimmed, pool });
+  debugLog("feishu.collection.created", { name: trimmed });
   return { ok: true, created: true };
 }
 
-/** 任务集清单文案：按池分组，带任务数 */
+/**
+ * 任务集清单文案：平铺列出所有集与任务数（不再按池分组 —— 集不属于池）。
+ * 任务里出现过但清单里没有的集（历史数据）单独兜一行，避免「看不见但存在」。
+ */
 export function formatCollectionList(
   poolRoot: string,
   tasks: Array<{ collection: string; pool: string }>,
-  pool?: PoolName,
 ): string {
-  const all = readCollections(poolRoot).filter((c) => !pool || c.pool === pool);
-  // 任务里出现过但清单里没有的集（历史数据）也要显示，避免"看不见但存在"
-  const extra = new Set(
-    tasks
-      .map((t) => t.collection)
-      .filter((name) => name && !all.some((c) => c.name === name)),
-  );
-  if (all.length === 0 && extra.size === 0) {
-    return pool ? `${pool} · 还没有任务集。用 /collection-new <名字> 建一个。` : "还没有任务集。用 /collection-new <名字> 建一个。";
+  const all = readCollections(poolRoot);
+  const countOf = (name: string) => tasks.filter((t) => t.collection === name).length;
+  const extra = [
+    ...new Set(
+      tasks
+        .map((t) => t.collection)
+        .filter((name) => name && !all.some((c) => c.name === name)),
+    ),
+  ];
+  if (all.length === 0 && extra.length === 0 && tasks.every((t) => !t.collection)) {
+    return "还没有任务集。用 /collection-new <名字> 建一个。";
   }
-  const lines: string[] = [];
-  for (const name of POOL_VALUES) {
-    if (pool && pool !== name) continue;
-    const items = all.filter((c) => c.pool === name);
-    // 「未归集」按池分开算：原来放在最后一行合计，容易被误读成单个池的数字；
-    // 一个集都没有、只有零散任务的池也要出现，否则这些任务在列表里彻底看不见
-    const looseOfPool = tasks.filter((t) => !t.collection && t.pool === name).length;
-    if (items.length === 0 && looseOfPool === 0) continue;
-    lines.push(`【${name}】`);
-    for (const item of items) {
-      const count = tasks.filter((t) => t.collection === item.name).length;
-      lines.push(`· ${item.name}（${count} 个任务）`);
-    }
-    if (looseOfPool > 0) {
-      lines.push(`· ${UNASSIGNED_COLLECTION}：${looseOfPool} 个任务（用 /task-move <序号|任务ID> <任务集> 归集）`);
-    }
+  const lines: string[] = [`任务集 · 共 ${all.length + extra.length} 个`];
+  for (const item of all) {
+    lines.push(`· ${item.name}（${countOf(item.name)} 个任务）`);
   }
-  if (extra.size > 0 && !pool) {
+  if (extra.length > 0) {
     lines.push("【未登记的集（历史数据）】");
     for (const name of extra) {
-      const count = tasks.filter((t) => t.collection === name).length;
-      lines.push(`· ${name}（${count} 个任务）`);
+      lines.push(`· ${name}（${countOf(name)} 个任务）`);
     }
   }
-  // 池名非法的历史任务单独兜一行，别让它们凭空消失
-  const looseOther = tasks.filter(
-    (t) => !t.collection && !(POOL_VALUES as readonly string[]).includes(t.pool),
-  ).length;
-  if (looseOther > 0) lines.push(`· ${UNASSIGNED_COLLECTION}：${looseOther} 个任务（池归属异常）`);
+  const loose = tasks.filter((t) => !t.collection).length;
+  if (loose > 0) {
+    lines.push(`未归集：${loose} 个任务（用 /task-move <序号|任务ID> <任务集> 归集）`);
+  }
   return lines.join("\n");
 }
 

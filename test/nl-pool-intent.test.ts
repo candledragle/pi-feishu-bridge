@@ -23,7 +23,7 @@ function walk(node: unknown, visit: (n: Card) => void): void {
 }
 
 const CARD_CTX = {
-  collections: [{ name: "v1.3.5", pool: "版本池" }],
+  collections: [{ name: "v1.3.5" }],
   versions: ["1.3.7", "1.3.6"],
   sessionKind: "p2p" as const,
   cwd: "/tmp/workspace",
@@ -46,6 +46,30 @@ test("正文与指令写在一句里时，正文要留在 desc 里", () => {
   assert.ok(intent.desc.includes("压缩"), `desc 应保留问题描述，实际：${intent.desc}`);
   assert.ok(!intent.desc.includes("任务集"), `desc 不应残留指令，实际：${intent.desc}`);
   assert.equal(intent.collection, "1.3.6");
+});
+
+test("讨论 / 改造插件的话一律不触发（2026-12-03 误判事故回归）", () => {
+  // 用户原话：这句话被旧动作词正则命中，插件弹了「确认建任务」卡片，用户连问三次「你怎么又给我建任务了」
+  const accident =
+    "修改飞书桥接插件，不是让你建任务，任务池相关逻辑修改:任务池有所有任务，任务集不归属于任务池，" +
+    "是一个独立的概念，任务集可以加任务池的任务进去，任务集允许有多个";
+  assert.equal(parsePoolIntent(accident), undefined, "描述任务池规则的话不能当成下单");
+
+  for (const text of [
+    "任务集的逻辑要改成独立分组",
+    "建任务集 1.4.0",
+    "说明一下任务池的概念",
+    "把任务集的概念调整成不属于池",
+    "代码里允许任务集跨池",
+  ]) {
+    assert.equal(parsePoolIntent(text), undefined, `不该触发：${text}`);
+  }
+});
+
+test("真的下单仍然要触发（收紧判据后不能漏）", () => {
+  for (const text of ["建任务到 1.3.6 任务集", "新建一个任务 临时池", "加个任务到临时池"]) {
+    assert.ok(parsePoolIntent(text), `应当触发：${text}`);
+  }
 });
 
 test("疑问句一律不触发（那是在讨论，不是在下单）", () => {

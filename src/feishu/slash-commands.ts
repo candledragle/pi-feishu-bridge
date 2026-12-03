@@ -88,10 +88,10 @@ export const FEISHU_SLASH_COMMANDS: SlashCommandSpec[] = [
   },
   { command: "collection-rename", zh: "任务集改名：/collection-rename <旧集名> <新集名>", en: "Rename a collection: /collection-rename <old> <new>" },
   { command: "collection-delete", zh: "删除任务集：/collection-delete <集名> [--force]，有任务时必须加 --force", en: "Delete a collection: /collection-delete <name> [--force]" },
-  { command: "collection-new", zh: "新建任务集（池 → 集 → 任务 三层，仅私聊）", en: "Create a task collection" },
+  { command: "collection-new", zh: "新建任务集：/collection-new <集名>，任务集是独立分组、不属于任何池", en: "Create a task collection" },
   { command: "collection-list", zh: "列出任务集与各自任务数", en: "List task collections" },
-  { command: "task-move", zh: "把任务移到任意任务集：/task-move <任务ID> <任务集>", en: "Move a task into a collection" },
-  { command: "collection-move", zh: "任务集整体换池：/collection-move <任务集> <临时池|版本池>", en: "Move a collection to another pool" },
+  { command: "task-move", zh: "把任务移到任意任务集：/task-move <任务ID> <任务集>（集不存在自动建，可跨池）", en: "Move a task into a collection" },
+  { command: "collection-move", zh: "把任务集下的任务整体换池：/collection-move <任务集> <临时池|版本池>（任务集本身不属于池）", en: "Move the tasks of a collection to another pool" },
 ];
 
 const API_PATH = "/open-apis/application/v7/app_slash_commands";

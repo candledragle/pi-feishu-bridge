@@ -346,19 +346,19 @@ export function createCardActionHandler(
         return;
       }
       if (panelAction.op === "collection-new") {
-        const created = ensureCollection(root, panelAction.name, panelAction.pool, new Date());
+        // 任务集与池解耦（2026-12-03）：建集只给名字，不再有「挂在哪个池」
+        const created = ensureCollection(root, panelAction.name, new Date());
         await transport.sendText(
           action.chatId,
           created.ok
             ? created.created
-              ? `已建任务集「${panelAction.name.trim()}」（${panelAction.pool}）。归集用 /task-move <序号|任务ID> <任务集>`
-              : `任务集「${panelAction.name.trim()}」已存在（${panelAction.pool}），不用重复建`
+              ? `已建任务集「${panelAction.name.trim()}」（独立分组，可加任意池的任务）。归集用 /task-move <序号|任务ID> <任务集>`
+              : `任务集「${panelAction.name.trim()}」已存在，不用重复建`
             : `建任务集失败：${created.error}`,
         );
         debugLog("feishu.pool.panel_collection_new", {
           ok: created.ok,
           created: created.created,
-          pool: panelAction.pool,
         });
         return;
       }

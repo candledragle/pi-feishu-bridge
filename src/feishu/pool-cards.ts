@@ -141,8 +141,8 @@ export type PoolPanelStats = {
   collectionCount: number;
   /** 还没归集的任务数（引导用户去 /task-move） */
   looseCount: number;
-  /** 现有任务集（名字 + 所属池）：新建任务时下拉里可选，也可不选 */
-  collections?: Array<{ name: string; pool: string }>;
+  /** 现有任务集名称（任务集不属于池）：新建任务时下拉里可选，也可不选 */
+  collections?: Array<{ name: string }>;
 };
 
 /** 面板上的按钮动作 */
@@ -153,8 +153,8 @@ export type PoolPanelAction =
   | { op: "help" }
   /** 看任务集：池里没任务时也能看见建过哪些集 */
   | { op: "collections" }
-  /** 建任务集：名字为空时把空串交给上层报错，不要静默丢弃 */
-  | { op: "collection-new"; pool: "临时池" | "版本池"; name: string }
+  /** 建任务集：名字为空时把空串交给上层报错，不要静默丢弃（任务集不属于池） */
+  | { op: "collection-new"; name: string }
   | { op: "new"; pool: "临时池" | "版本池"; desc: string; /** 空串 = 不归集 */ collection: string };
 
 /**
@@ -172,7 +172,7 @@ export function buildPoolPanelCard(
   ].join("\n");
   // 新建任务时可选任务集；没建过任何集就不出这个下拉（一个只有「不归集」的控件没意义）
   const collectionOptions = (stats.collections ?? []).slice(0, MAX_CARD_COLLECTIONS).map((item) => ({
-    text: { tag: "plain_text", content: `${item.name}（${item.pool}）` },
+    text: { tag: "plain_text", content: item.name },
     value: item.name,
   }));
   const collectionSelect =
@@ -285,8 +285,9 @@ export function buildPoolPanelCard(
         ],
       },
       {
-        // 建任务集用独立 form，字段名与建任务那个 form 完全错开（pool/desc vs collection_pool/collection_name），
+        // 建任务集用独立 form，字段名与建任务那个 form 完全错开（desc vs collection_name），
         // 因为飞书的 formValue 是把整张卡所有 form 字段按 name 合并后一起回传的，重名会串味。
+        // 任务集已与池解耦（2026-12-03）：这里不再有「挂在哪个池」的下拉。
         tag: "form",
         name: "pool_collection_form",
         elements: [
@@ -295,15 +296,6 @@ export function buildPoolPanelCard(
             name: "collection_name",
             placeholder: { tag: "plain_text", content: "新建任务集：集名（≤30 字）" },
             max_length: 30,
-          },
-          {
-            tag: "select_static",
-            name: "collection_pool",
-            placeholder: { tag: "plain_text", content: "挂在哪个池（默认临时池）" },
-            options: [
-              { text: { tag: "plain_text", content: "临时池" }, value: "临时池" },
-              { text: { tag: "plain_text", content: "版本池" }, value: "版本池" },
-            ],
           },
           {
             tag: "button",
@@ -353,7 +345,7 @@ export function parsePoolPanelActionValue(
     const name = typeof form.collection_name === "string" ? form.collection_name.trim().slice(0, 30) : "";
     // 名字为空不在这里丢弃：交给 ensureCollection 回一句「任务集名字不能为空」，
     // 否则用户点了按钮什么反应都没有，只能猜哪里错了。
-    return { op: "collection-new", pool: poolOf(form.collection_pool), name };
+    return { op: "collection-new", name };
   }
   if (op === "push-card") return { op: "push-card" };
   if (op === "help") return { op: "help" };
@@ -438,7 +430,7 @@ export function parseDraftIntakeValue(value: unknown, formValue?: unknown): Draf
 /** 面板与说明文案共用的命令清单（用户不用背，点「全部命令」就能看到） */
 export function poolHelpText(): string {
   return [
-    "【任务池：池 → 任务集 → 任务】",
+    "【任务池：临时池 / 版本池 · 任务集是独立分组（不属于池）】",
     "· /pool — 打开按钮面板（新建 / 看池 / 推进 / 说明）",
     "· /pool-add — 把会话里聊出来的需求草稿入池（推荐：先看草稿再选池选集）",
     "· /stage-owners 开发中 @张三 @李四 — 绑定该阶段固定 @ 人（绑一次，之后所有任务自动 @）",
@@ -447,11 +439,11 @@ export function poolHelpText(): string {
     "· 任何命令不带参数直接发（如 /pool-move）→ 会回一张参数卡片，选完点「执行」",
     "· /pool-temp、/pool-version — 看两个池的清单（每条带序号）",
     "· /pool-push — 勾选卡片推进到版本；也可 /pool-push 1,3 1.4.0",
-    "· /pool-move <序号|ID> <临时池|版本池> — 换池（已推进的任务也能换；任务集归属会自动跟着走）",
+    "· /pool-move <序号|ID> <临时池|版本池> — 换池（已推进的任务也能换；任务集归属不受影响）",
     "· /pool-undo <序号|ID> — 撤销推进，退回规划中",
-    "· /collection-new <名字> [池]、/collection-list — 任务集（名字可带空格）",
-    "· /task-move <序号|ID> <任务集> — 归集（集不存在自动建）",
-    "· /collection-move <任务集> <池> — 任务集整体换池",
+    "· /collection-new <名字>、/collection-list — 任务集（独立分组，可加任意池的任务；名字可带空格）",
+    "· /task-move <序号|ID> <任务集> — 归集（集不存在自动建，可跨池）",
+    "· /collection-move <任务集> <池> — 把该集下的任务整体换池（集本身不属于池）",
     "· /version-new <版本号>、/version-close <版本号> — 建版本 / 关版本",
     "· /version-list — 版本需求数与状态分布",
     "· /collection-rename <旧集名> | <新集名>、/collection-delete <集> [--force] — 任务集改名 / 删除（名字带空格时用 | 分隔）",

@@ -297,7 +297,7 @@ export class FeishuMessageHandler {
     if (!root) return false;
     try {
       const card = buildPoolIntentCard(intent, {
-        collections: readCollections(root).map((item) => ({ name: item.name, pool: item.pool })),
+        collections: readCollections(root).map((item) => ({ name: item.name })),
         versions: openVersionNames(root),
         sessionKind: msg.chatType === "p2p" ? "p2p" : "group",
         cwd,
@@ -530,7 +530,7 @@ export class FeishuMessageHandler {
           {
             planning: readPoolTasks(root),
             promoted: promotedTaskList(root).map((task) => ({ id: task.id, name: task.name, stage: basename(dirname(task.dir)) })),
-            collections: readCollections(root).map((item) => ({ name: item.name, pool: item.pool })),
+            collections: readCollections(root).map((item) => ({ name: item.name })),
             versions: readVersions(root).map((item) => ({ name: item.name, state: item.state })),
           },
           // 卡片回调在 daemon 里跑，必须带上工作区根，否则会去另一个工作区找需求池
@@ -573,7 +573,7 @@ export class FeishuMessageHandler {
           collectionCount: collections.length,
           looseCount: tasks.filter((t) => !t.collection).length,
           // 新建任务时可下拉选任务集（可不选）
-          collections: collections.map((c) => ({ name: c.name, pool: c.pool })),
+          collections: collections.map((c) => ({ name: c.name })),
           // 带工作区根：面板上的「版本与发版审查」按钮回调时要用它定位需求池
         }, { cwd });
         await transport.createCard(msg.chatId, card);
