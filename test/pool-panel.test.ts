@@ -124,18 +124,22 @@ test("TC-POOL-30 面板任务页：四页导航 + 操作按钮，表单只作为
   const elements = (card as any).body.elements as any[];
   // 2.0 已废弃 `action` 容器，按钮改成 column_set 分栏摆放（见官方按钮文档）
   assert.equal(elements.some((el) => el.tag === "action"), false, "2.0 不能再用 action 容器");
-  const rows = elements.filter((el) => el.tag === "column_set");
-  assert.ok(rows.length >= 3, "导航一行 + 操作至少两行");
-  // 第一行是分组导航：任务 / 版本 / 任务集 / 设置
-  const nav = rows[0].columns.flatMap((col: any) => col.elements);
+  // 一级菜单是四个折叠面板（2026-12-03：切页改成客户端本地展开，不再走卡片回调）
+  const panels = elements.filter((el) => el.tag === "collapsible_panel");
   assert.deepEqual(
-    nav.map((btn: any) => btn.behaviors[0].value.page),
-    ["tasks", "versions", "collections", "settings"],
+    panels.map((el: any) => el.element_id),
+    ["panel_tasks", "panel_versions", "panel_collections", "panel_settings"],
   );
-  assert.equal(nav[0].type, "primary", "当前页要高亮");
+  assert.deepEqual(
+    panels.map((el: any) => el.expanded),
+    [true, false, false, false],
+    "只默认展开当前页",
+  );
+  assert.ok(String(panels[0].header.title.content).startsWith("**任务** · "), String(panels[0].header.title.content));
   // 任务页把「池子命令」全换成了按钮：看三个清单 / 推进 / 建改换池 / 归集 / 草稿 / 同步
+  const rows = (panels[0].elements as any[]).filter((el) => el.tag === "column_set");
+  assert.ok(rows.length >= 3, "任务页至少三行操作按钮");
   const ops = rows
-    .slice(1)
     .flatMap((el: any) => el.columns)
     .flatMap((col: any) => col.elements)
     .map((btn: any) => btn.behaviors[0].value.op);
@@ -323,14 +327,17 @@ test("TC-POOL-38 面板就地刷新：2.0 结构 + 结果进折叠面板 + 提�
   assert.equal(card.config.update_multi, true, "update_multi 打开才能反复就地刷新同一张卡");
   assert.equal(card.elements, undefined, "2.0 的元素在 body.elements，顶层不能再有 elements");
   const elements = card.body.elements as any[];
-  // 2.0 传不支持的属性会直接报错：notice 这类 v1 展示组件仍然禁用；
-  // hr（分割线）是 2.0 官方展示组件，用来分开统计区 / 一级页签 / 二级操作
+  // 2.0 传不支持的属性会直接报错：notice 这类 v1 展示组件仍然禁用
   assert.equal(elements.some((el) => el.tag === "notice"), false);
-  assert.ok(elements.some((el) => el.tag === "hr"), "一级页签前后要有分割线");
+  // 一级菜单的四个折叠面板：只有当前页默认展开，且标题是「分组名 · 用途」
+  const pagePanels = elements.filter((el) => String(el.element_id ?? "").startsWith("panel_"));
+  assert.equal(pagePanels.length, 4, "一级菜单四个折叠面板");
+  assert.equal(pagePanels.filter((el) => el.expanded).length, 1, "只展开当前页");
+  assert.equal(pagePanels.find((el) => el.element_id === "panel_tasks")?.expanded, true, "默认展开任务页");
   // 结果提示在统计下面一行（markdown + emoji）
   assert.ok(elements[1].content.startsWith("✅"), elements[1].content);
-  // 结果区是默认展开的折叠面板，用户可收起把表单让回视口
-  const panel = elements.find((el) => el.tag === "collapsible_panel");
+  // 结果区是默认展开的折叠面板（element_id 固定 pool_panel_view，不能和一级菜单面板混淆）
+  const panel = elements.find((el) => el.tag === "collapsible_panel" && el.element_id === "pool_panel_view");
   assert.ok(panel, "按钮点完的结果必须就地展示在折叠面板里");
   assert.equal(panel.expanded, true);
   assert.equal(panel.header.title.content, "临时池清单（1 条）");
@@ -355,7 +362,9 @@ test("TC-POOL-38 面板就地刷新：2.0 结构 + 结果进折叠面板 + 提�
     { tempCount: 0, versionCount: 0, collectionCount: 0, looseCount: 0 },
     { view: { title: "全部任务", content: "甲".repeat(4000) } },
   ) as any;
-  const longPanel = long.body.elements.find((el) => el.tag === "collapsible_panel");
+  const longPanel = long.body.elements.find(
+    (el: any) => el.tag === "collapsible_panel" && el.element_id === "pool_panel_view",
+  );
   const text = longPanel.elements[0].content as string;
   // 精确卡上限：只断言「有截断」在阈值被改小时会仍然绿（必红自检踩过），必须卡字位数
   assert.equal(text.slice(0, 3000), "甲".repeat(3000), "正文按 3000 字裁");
@@ -408,7 +417,9 @@ test("TC-POOL-40 面板回调就地刷新：建任务/看清单都返回面板�
     panelAction: parsePoolPanelActionValue({ op: "list" })!,
     cwd: base,
   })) as any;
-  const panel = (listed.body.elements as any[]).find((el: any) => el.tag === "collapsible_panel");
+  const panel = (listed.body.elements as any[]).find(
+    (el: any) => el.tag === "collapsible_panel" && el.element_id === "pool_panel_view",
+  );
   assert.ok(panel, "清单必须放在折叠面板里");
   // 2026-12-03 起清单是「一行一个任务 + 右侧推进按钮」，任务文字在行的第一列
   const taskRow = (panel.elements as any[]).find((el: any) => el.tag === "column_set");

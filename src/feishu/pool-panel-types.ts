@@ -33,7 +33,7 @@ export type PoolPanelStats = {
  *
  * 2026-12-03 用户反馈「打开面板要直接进任务页」「一级和二级菜单分界不明显」：
  * 概览页只是入口、没有自己的操作，默认进概览反而多一层点击，所以整页删除；
- * 面板一打开就停在「任务」页，一级用页签条、二级用分组标题区分（见 pool-panel-pages.ts 的 pageHeader）。
+ * 面板一打开就停在「任务」页（该页的折叠面板默认展开），一级用折叠面板标题、二级用面板内容区分（见 pool-panel-pages.ts 的 pagePanels）。
  */
 export type PoolPanelPage = "tasks" | "versions" | "collections" | "settings";
 

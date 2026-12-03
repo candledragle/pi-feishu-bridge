@@ -22,7 +22,7 @@ import {
   setNeedGroupError,
   readOwners,
 } from "./requirement-pool.ts";
-import { renderPoolPanel } from "./pool-panel-actions.ts";
+import { renderPoolPanel, renderTaskListPanel } from "./pool-panel-actions.ts";
 import type { PoolPanelPage } from "./pool-panel-types.ts";
 import { buildPoolIntentCard } from "./nl-pool-card.ts";
 import { parsePoolIntent } from "./nl-pool-intent.ts";
@@ -390,9 +390,10 @@ export class FeishuMessageHandler {
         return true;
       }
 
-      // /pool：发按钮面板。统计现算，卡片本身不读盘
+      // /pool：发按钮面板。统计现算，卡片本身不读盘；
+      // 首屏直接把「全部任务」清单带出来（用户要求：打开面板不仅展开任务二级菜单，还要自动查全部任务）
       if (command.command.kind === "panel") {
-        await transport.createCard(msg.chatId, renderPoolPanel(root, { cwd }));
+        await transport.createCard(msg.chatId, renderTaskListPanel(root, { cwd }));
         return true;
       }
 

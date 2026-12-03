@@ -21,37 +21,9 @@ import {
 /** 要渲染的表单：参数表单需要现读的选项数据，内建表单（建任务/阶段@人）不需要 */
 export type PanelFormRender = { kind: PoolPanelFormKind; data?: ArgFormData };
 
-/** 顶部导航：四个分组按钮，当前页用 primary 高亮 */
-export function navRow(page: PoolPanelPage): Record<string, unknown> {
-  return buttonRow(
-    POOL_PANEL_PAGES.map((item) =>
-      panelButton(item.label, { op: "page", page: item.page }, item.page === page ? "primary" : "default"),
-    ),
-  );
-}
-
-/**
- * 页头：一级分组（页签条）与二级操作区的分界。
- *
- * 用户反馈（2026-12-03）：「打开任务池面板时自动打开任务下面的二级菜单，
- * 一级菜单和二级菜单分界不明显，希望从 UI 层面解决」。所以用三层区分：
- * 分割线收住上方统计区 → 一行页签按钮（当前页 primary 实心，其余描边）→ 再一条分割线 →
- * 加粗的分组标题（组名 + 一句用途）；下面才是这一组的操作按钮，不再和页签混成一片。
- */
-export function pageHeader(page: PoolPanelPage): Array<Record<string, unknown>> {
-  const current = POOL_PANEL_PAGES.find((item) => item.page === page) ?? POOL_PANEL_PAGES[0];
-  return [
-    { tag: "hr" },
-    navRow(page),
-    { tag: "hr" },
-    { tag: "markdown", content: `**${current.label}** · ${current.hint}` },
-  ];
-}
-
 /** 任务页：清单、建任务、改任务、换池、归集、草稿入池、同步 */
-function tasksElements(): Array<Record<string, unknown>> {
+function tasksRows(): Array<Record<string, unknown>> {
   return [
-    ...pageHeader("tasks"),
     buttonRow([
       panelButton("看临时池", { op: "list", pool: "临时池", page: "tasks" }),
       panelButton("看版本池", { op: "list", pool: "版本池", page: "tasks" }),
@@ -73,9 +45,8 @@ function tasksElements(): Array<Record<string, unknown>> {
 }
 
 /** 版本页：清单、新建、关闭、完成 */
-function versionsElements(options: { cwd?: string }): Array<Record<string, unknown>> {
+function versionsRows(options: { cwd?: string }): Array<Record<string, unknown>> {
   const rows: Array<Record<string, unknown>> = [
-    ...pageHeader("versions"),
     buttonRow([
       panelButton("新建版本", { op: "form", kind: "version-new" }),
       panelButton("关闭版本", { op: "form", kind: "version-close" }),
@@ -90,9 +61,8 @@ function versionsElements(options: { cwd?: string }): Array<Record<string, unkno
 }
 
 /** 任务集页：任务集是独立分组（不属于池），所以建集不再选池 */
-function collectionsElements(): Array<Record<string, unknown>> {
+function collectionsRows(): Array<Record<string, unknown>> {
   return [
-    ...pageHeader("collections"),
     buttonRow([
       panelButton("看任务集", { op: "collections" }),
       panelButton("＋新建任务集", { op: "form", kind: "collection-new" }, "primary"),
@@ -104,9 +74,8 @@ function collectionsElements(): Array<Record<string, unknown>> {
 }
 
 /** 设置页：阶段固定 @ 人（卡片里填姓名，后端解析 open_id）、命令说明 */
-function settingsElements(): Array<Record<string, unknown>> {
+function settingsRows(): Array<Record<string, unknown>> {
   return [
-    ...pageHeader("settings"),
     buttonRow([
       panelButton("阶段固定 @ 人", { op: "form", kind: "stage-owners" }),
       panelButton("解绑阶段 @ 人", { op: "form", kind: "stage-owners-clear" }),
@@ -115,16 +84,41 @@ function settingsElements(): Array<Record<string, unknown>> {
   ];
 }
 
-/** 组装某一页的按钮元素（不含统计、提示条、结果区、表单） */
-export function pageElements(
-  page: PoolPanelPage,
-  options: { cwd?: string } = {},
-): Array<Record<string, unknown>> {
-  if (page === "versions") return versionsElements(options);
-  if (page === "collections") return collectionsElements();
-  if (page === "settings") return settingsElements();
+/** 某一页的二级操作区（不含一级菜单、统计、提示条、结果区、表单） */
+export function pageRows(page: PoolPanelPage, options: { cwd?: string } = {}): Array<Record<string, unknown>> {
+  if (page === "versions") return versionsRows(options);
+  if (page === "collections") return collectionsRows();
+  if (page === "settings") return settingsRows();
   // 默认页就是任务页：面板一打开（以及旧卡回调里页名不可识别时）都落到这里
-  return tasksElements();
+  return tasksRows();
+}
+
+/**
+ * 一级菜单：四个分组折叠面板（每个面板的标题就是「**分组名** · 一句用途」）。
+ *
+ * 2026-12-03 第三轮（黄智样反馈「切一级菜单要转一会才出来」「其他页面返回首页也要加载」）：
+ * 原来一级是页签按钮，每点一次都要走卡片回调——本机实测同一张卡的相邻回调间隔 1.9~2.5 秒，
+ * 而 daemon 侧组装整张卡只要 0.08ms、卡片才 2~4KB，这 2 秒全在飞书侧的回调分发与卡片重绘。
+ * 换成折叠面板后，展开/收起是飞书客户端的本地行为，不触发回调，切换是即时的；
+ * 顺带把「一级分组 ↔ 二级操作」的层级做成面板标题与面板内容，比页签更直观。
+ *
+ * 约束：2.0 的 form 不能塞进折叠面板（飞书硬约束），所以表单仍是根节点的子视图，一次只渲染一个。
+ * 也没有「手风琴互斥」字段：用户可以同时展开多个面板，这是可接受的（内容仍是只读的按钮）。
+ */
+export function pagePanels(page: PoolPanelPage, options: { cwd?: string } = {}): Array<Record<string, unknown>> {
+  return POOL_PANEL_PAGES.map((item) => ({
+    tag: "collapsible_panel",
+    // element_id 只能字母/数字/下划线、字母开头、≤20 字符：panel_collections 是 17
+    element_id: `panel_${item.page}`,
+    expanded: item.page === page,
+    border: { color: "grey", corner_radius: "6px" },
+    header: {
+      title: { tag: "markdown", content: `**${item.label}** · ${item.hint}` },
+      background_color: "grey",
+      icon_expanded_angle: -180,
+    },
+    elements: pageRows(item.page, options),
+  }));
 }
 
 /** 建任务表单：字段名 desc / pool / collection，与参数表单的 v1/v2 不冲突 */

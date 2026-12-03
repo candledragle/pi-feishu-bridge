@@ -36,7 +36,7 @@ test("TC-POOL-41 分页 / 表单子视图 / 草稿入池 回调解析", () => {
   assert.deepEqual(parsePoolPanelActionValue({ op: "draft-open" }), { op: "draft-open" });
 });
 
-/** 把一张卡里所有按钮的回调值挖出来（导航与分栏都挖） */
+/** 把一张卡里所有按钮的回调值挖出来（折叠面板走 elements，分栏走 columns[].elements） */
 function collectActions(card: unknown): Array<Record<string, unknown>> {
   const out: Array<Record<string, unknown>> = [];
   const walk = (nodes: any[]): void => {
@@ -46,6 +46,8 @@ function collectActions(card: unknown): Array<Record<string, unknown>> {
       if (node?.tag === "column_set") {
         for (const col of node.columns ?? []) walk(col.elements ?? []);
       }
+      // 一级菜单是折叠面板，按钮全在面板内容里（2026-12-03 改造）
+      if (node?.tag === "collapsible_panel") walk(node.elements ?? []);
     }
   };
   walk(((card as any).body?.elements ?? []) as any[]);
@@ -90,7 +92,7 @@ test("TC-POOL-42 二十条任务池命令都有面板入口（含 /stage-owners�
   }
 });
 
-test("TC-POOL-113 默认进任务页，一级页签与二级操作靠分割线与分组标题分开", () => {
+test("TC-POOL-113 一级菜单是折叠面板，只展开当前页，切页不再走回调", () => {
   const stats = { tempCount: 1, versionCount: 1, collectionCount: 1, looseCount: 0, collections: [{ name: "X" }] };
   const elements = (buildPoolPanelCard(stats, { cwd: "/tmp/ws" }) as any).body.elements as any[];
   const json = JSON.stringify(elements);
@@ -99,31 +101,38 @@ test("TC-POOL-113 默认进任务页，一级页签与二级操作靠分割线�
   assert.ok(json.includes("看临时池"), "默认应直接渲染任务页");
   assert.ok(!json.includes("点上面的分组进入"), "概览页已移除");
 
-  // 渲染顺序：统计 → hr → 一级页签 → hr → 二级分组标题 → 操作按钮
+  // 渲染顺序：统计 → 一级菜单四个折叠面板（当前页展开，内容在面板里）
   assert.equal(elements[0].tag, "markdown", "第一块是统计");
-  assert.equal(elements[1].tag, "hr", "统计与页签之间要有一条分割线");
-  const nav = elements[2];
-  assert.equal(nav.tag, "column_set");
-  const labels = (nav.columns as any[]).map((col: any) => col.elements[0].text.content);
-  assert.deepEqual(labels, ["任务", "版本", "任务集", "设置"], "一级分组只有这四项");
+  const panels = elements.filter((el) => el.tag === "collapsible_panel" && String(el.element_id).startsWith("panel_"));
   assert.deepEqual(
-    (nav.columns as any[]).map((col: any) => col.elements[0].type),
-    ["primary", "default", "default", "default"],
-    "只有当前页高亮",
+    panels.map((el) => el.element_id),
+    ["panel_tasks", "panel_versions", "panel_collections", "panel_settings"],
+    "一级菜单只有这四项",
   );
-  assert.equal(elements[3].tag, "hr", "页签与二级操作之间要有一条分割线");
-  const title = String(elements[4].content ?? "");
-  assert.ok(title.startsWith("**任务** · "), `二级分组标题：${title}`);
-  assert.equal(elements[5].tag, "column_set", "分组标题下面才是操作按钮行");
+  assert.deepEqual(
+    panels.map((el) => el.expanded),
+    [true, false, false, false],
+    "只有当前页展开，其余收起（展开/收起是客户端本地行为，不走回调）",
+  );
+  assert.ok(String(panels[0].header.title.content).startsWith("**任务** · "), "标题带分组名与用途");
 
-  // 切到别的页同样成立：页签高亮跟着走，标题跟着变
+  // 切到别的页同样成立：展开项跟着走，标题跟着变
   for (const [page, index, label] of [
     ["versions", 1, "版本"],
     ["collections", 2, "任务集"],
     ["settings", 3, "设置"],
   ] as const) {
     const other = (buildPoolPanelCard(stats, { page, cwd: "/tmp/ws" }) as any).body.elements as any[];
-    assert.equal(other[2].columns[index].elements[0].type, "primary", `${page} 页签应高亮`);
-    assert.ok(String(other[4].content).startsWith(`**${label}** · `), `${page} 页标题应跟着切`);
+    const otherPanels = other.filter((el) => el.tag === "collapsible_panel" && String(el.element_id).startsWith("panel_"));
+    assert.equal(otherPanels[index].element_id, `panel_${page}`, `${page} 面板位置固定`);
+    assert.deepEqual(
+      otherPanels.map((el) => el.expanded),
+      [0, 1, 2, 3].map((i) => i === index),
+      `${page} 页只展开自己那一块`,
+    );
+    assert.ok(
+      String(otherPanels[index].header.title.content).startsWith(`**${label}** · `),
+      `${page} 页标题应跟着切`,
+    );
   }
 });

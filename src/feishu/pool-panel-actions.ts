@@ -19,7 +19,6 @@ import {
   poolRootOf,
   promotedTaskList,
   readPoolTasks,
-  type PoolTask,
 } from "./requirement-pool.ts";
 import { buildDraftIntakeCard, buildPoolPushCard, poolHelpText } from "./pool-cards.ts";
 import { isDraftStale, readPoolDraft } from "./pool-draft.ts";
@@ -34,37 +33,17 @@ import {
   type PoolPanelViewItem,
 } from "./pool-panel-card.ts";
 import { pageOfForm } from "./pool-panel-types.ts";
+// 清单组装抽到 pool-panel-list.ts（本文件已接近 500 行硬上限）：
+// 首屏、「返回任务池」、看全部/看临时池/看版本池与翻页共用同一次读盘
+import { buildTaskListView, poolPanelStatsOf, readPoolPanelStats } from "./pool-panel-list.ts";
 import { openVersionNames, readVersions } from "./versions.ts";
 import { resolveUserName } from "./user-name.ts";
 import type { FeishuCardAction } from "./types.ts";
 
 /**
- * 任务清单每页条数：卡片 2.0 单卡上限 200 个元素，一行任务占 5 个（行容器 + 两列 + 文本 + 按钮），
- * 一页 15 行 75 个，加上统计/提示/翻页与返回按钮仍宽裕。
+ * 任务清单每页条数：从 pool-panel-list.ts 转发，保留旧的引用点（测试与外部调用）。
  */
-export const LIST_PAGE_SIZE = 15;
-
-/** 一行任务的文字：序号 + 需求ID + 名称 + 池（跨池时）/版本/任务集 */
-function taskRowText(index: number, task: PoolTask, showPool: boolean): string {
-  const pool = showPool ? ` · ${task.pool}` : "";
-  const version = task.version ? ` · ${task.version}` : "";
-  const collection = task.collection ? ` · ${task.collection}` : " · 未归集";
-  return `${index}. ${task.id} · ${task.name}${pool}${version}${collection}`;
-}
-
-/** 现算面板统计（卡片本身不读盘） */
-export function readPoolPanelStats(root: string): PoolPanelStats {
-  const tasks = readPoolTasks(root);
-  const collections = readCollections(root);
-  return {
-    tempCount: tasks.filter((t) => t.pool === "临时池").length,
-    versionCount: tasks.filter((t) => t.pool === "版本池").length,
-    collectionCount: collections.length,
-    looseCount: tasks.filter((t) => !t.collection).length,
-    // 新建任务时可下拉选任务集（可不选）
-    collections: collections.map((c) => ({ name: c.name })),
-  };
-}
+export { LIST_PAGE_SIZE } from "./pool-panel-list.ts";
 
 /** 参数表单要的选项数据（与斜杠命令的参数卡片共用同一份结构） */
 export function readArgFormData(root: string): ArgFormData {
@@ -90,16 +69,45 @@ export function renderPoolPanel(
     /** 表单子视图：给了就只渲染这个表单 */
     formKind?: PoolPanelFormKind;
     cwd?: string;
+    /** 已经读过的统计（清单视图用，避免一次渲染把《规划中》目录读两遍） */
+    stats?: PoolPanelStats;
   } = {},
 ): Record<string, unknown> {
   const formKind = options.formKind;
-  return buildPoolPanelCard(readPoolPanelStats(root), {
+  return buildPoolPanelCard(options.stats ?? readPoolPanelStats(root), {
     // 「版本清单」按钮要带工作区根：卡片回调里也能用它定位需求池
     cwd: options.cwd ?? root,
     page: formKind ? pageOfForm(formKind) : options.page,
     view: options.view,
     notice: options.notice,
     form: formKind ? { kind: formKind, data: readArgFormData(root) } : undefined,
+  });
+}
+
+/**
+ * 任务页卡片：统计 + 四个折叠面板 + 「全部任务」清单。
+ *
+ * 用户要求（2026-12-03）「打开任务池面板时除了要打开任务的二级菜单，还要自动查全部任务」，
+ * 所以首屏（/pool）、「返回任务池」与表单「← 返回」都走这里。统计与清单共用同一次读盘。
+ */
+export function renderTaskListPanel(
+  root: string,
+  options: {
+    cwd?: string;
+    notice?: PoolPanelNotice;
+    pool?: "临时池" | "版本池";
+    offset?: number;
+    page?: PoolPanelPage;
+  } = {},
+): Record<string, unknown> {
+  const all = readPoolTasks(root);
+  const { view, page } = buildTaskListView(root, all, options);
+  return renderPoolPanel(root, {
+    page,
+    view,
+    notice: options.notice,
+    cwd: options.cwd,
+    stats: poolPanelStatsOf(root, all),
   });
 }
 
@@ -119,8 +127,10 @@ export async function handlePoolPanelAction(input: {
     return undefined;
   }
 
-  // 切页：同一张卡内换一组按钮
+  // 切页（一级菜单已改成折叠面板、客户端本地展开，不走回调）：
+  // 现在只有表单下方「← 返回」还在用 op=page。回任务页时同样带「全部任务」清单，和首屏一致
   if (panelAction.op === "page") {
+    if (panelAction.page === "tasks") return renderTaskListPanel(root, { cwd: input.cwd });
     return renderPoolPanel(root, { page: panelAction.page, cwd: input.cwd });
   }
 
@@ -146,49 +156,14 @@ export async function handlePoolPanelAction(input: {
   }
 
   if (panelAction.op === "list") {
-    // 不带 pool = 两个池一起看（跨池筛选）
+    // 不带 pool = 两个池一起看（跨池筛选）；清单组装与首屏共用 buildTaskListView
     const all = readPoolTasks(root);
-    const tasks = panelAction.pool ? all.filter((t) => t.pool === panelAction.pool) : all;
-    const totalPages = Math.max(1, Math.ceil(tasks.length / LIST_PAGE_SIZE));
-    const offset = Math.min(Math.max(0, panelAction.offset ?? 0), (totalPages - 1) * LIST_PAGE_SIZE);
-    const pageTasks = tasks.slice(offset, offset + LIST_PAGE_SIZE);
-    const items: PoolPanelViewItem[] = [];
-    if (pageTasks.length === 0) {
-      items.push({
-        kind: "text",
-        content: panelAction.pool
-          ? `${panelAction.pool} · 暂无任务。\n${formatCollectionList(root, [])}`
-          : "规划中还没有任务。点「＋新建任务」建一条。",
-      });
-    } else {
-      for (const task of pageTasks) {
-        // 序号取「规划中全量清单」里的位置（不是页内序号）：/pool-push 3 认的就是这个序号
-        items.push({ kind: "task", id: task.id, text: taskRowText(all.indexOf(task) + 1, task, !panelAction.pool) });
-      }
-    }
-    if (totalPages > 1) {
-      const page = Math.floor(offset / LIST_PAGE_SIZE) + 1;
-      items.push({ kind: "text", content: `第 ${page}/${totalPages} 页 · 共 ${tasks.length} 条（每页 ${LIST_PAGE_SIZE} 条）` });
-      const jump = (nextOffset: number): Record<string, unknown> => ({
-        op: "list",
-        ...(panelAction.pool ? { pool: panelAction.pool } : {}),
-        page: panelAction.page ?? "tasks",
-        offset: nextOffset,
-      });
-      const buttons: Array<{ label: string; action: Record<string, unknown> }> = [];
-      if (offset > 0) buttons.push({ label: "← 上一页", action: jump(Math.max(0, offset - LIST_PAGE_SIZE)) });
-      if (offset + LIST_PAGE_SIZE < tasks.length)
-        buttons.push({ label: "下一页 →", action: jump(offset + LIST_PAGE_SIZE) });
-      if (buttons.length > 0) items.push({ kind: "buttons", buttons });
-    }
-    const title = panelAction.pool
-      ? `${panelAction.pool}清单（${tasks.length} 条）`
-      : `全部任务（${tasks.length} 条）`;
-    return renderPoolPanel(root, {
-      page: panelAction.page ?? "tasks",
-      view: { title, content: "", items },
-      cwd: input.cwd,
+    const { view, page } = buildTaskListView(root, all, {
+      pool: panelAction.pool,
+      offset: panelAction.offset,
+      page: panelAction.page,
     });
+    return renderPoolPanel(root, { page, view, cwd: input.cwd, stats: poolPanelStatsOf(root, all) });
   }
 
   if (panelAction.op === "collections") {

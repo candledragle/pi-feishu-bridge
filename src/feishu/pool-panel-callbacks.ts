@@ -13,7 +13,7 @@ import { resolveUserName } from "./user-name.ts";
 import { readPoolIntentForm } from "./nl-pool-intent.ts";
 import { runPoolCommand } from "./requirement-pool.ts";
 import { parseDraftIntakeValue, parsePoolPanelActionValue, parsePoolPushActionValue } from "./pool-cards.ts";
-import { handlePoolPanelAction, renderPoolPanel } from "./pool-panel-actions.ts";
+import { handlePoolPanelAction, renderPoolPanel, renderTaskListPanel } from "./pool-panel-actions.ts";
 import { createPlannedTask, poolRootOf, promoteToVersion } from "./requirement-pool.ts";
 import { provisionGroupsFor } from "./provision-groups.ts";
 import { isVersionClosed } from "./versions.ts";
@@ -66,11 +66,11 @@ export async function handlePoolCardCallback(input: {
   const isPush = Boolean(parsePoolPushActionValue(poolPushRaw)) || submittedPoolTaskCount(poolPushRaw) > 0;
   if (!isPoolOp && !isPanel && !isPush) return false;
 
-    // 推进卡片上的「返回任务池」：把同一张卡换回面板（不另发消息）
+    // 推进卡片上的「返回任务池」：把同一张卡换回面板（不另发消息），与首屏一样带上「全部任务」清单
     if ((action.value as Record<string, unknown> | undefined)?.op === "back-to-pool") {
       const root = poolRootOf(process.cwd());
       if (!root) return undefined;
-      return renderPoolPanel(root, { cwd: process.cwd() });
+      return renderTaskListPanel(root, { cwd: process.cwd() });
     }
 
     // 面板「设置 → 同步需求池」：从 feedback 多维表格拉新问题入版本池，只要一条命令就能跑

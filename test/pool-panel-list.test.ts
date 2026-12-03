@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPlannedTask, readPoolTasks } from "../src/feishu/requirement-pool.ts";
-import { LIST_PAGE_SIZE, handlePoolPanelAction } from "../src/feishu/pool-panel-actions.ts";
+import { LIST_PAGE_SIZE, handlePoolPanelAction, renderTaskListPanel } from "../src/feishu/pool-panel-actions.ts";
 import { parsePoolPanelActionValue } from "../src/feishu/pool-panel-card.ts";
 
 const roots: string[] = [];
@@ -38,9 +38,11 @@ function makePoolWithTasks(count: number): string {
   return root;
 }
 
-/** 取卡片里的折叠面板（清单结果区） */
+/** 取卡片里的折叠面板（清单结果区；element_id 固定 pool_panel_view，避开一级菜单的 panel_*） */
 function panelOf(card: any): any {
-  const panel = (card.body.elements as any[]).find((el: any) => el.tag === "collapsible_panel");
+  const panel = (card.body.elements as any[]).find(
+    (el: any) => el.tag === "collapsible_panel" && el.element_id === "pool_panel_view",
+  );
   assert.ok(panel, "清单必须放在折叠面板里");
   return panel;
 }
@@ -168,4 +170,22 @@ test("TC-POOL-99 任务清单分页：每页 15 条、序号仍按全量清单�
   // 越界 offset 收敛到最后一页，不能出现空白清单
   const beyond = await listPanel(root, { op: "list", offset: 999 });
   assert.equal(taskRowsOf(panelOf(beyond)).length, total - LIST_PAGE_SIZE);
+});
+
+test("TC-POOL-114 打开面板 / 返回任务池自动带「全部任务」清单，不用再点一下", () => {
+  const total = LIST_PAGE_SIZE + 2;
+  const root = makePoolWithTasks(total);
+  // 首屏（/pool 打开）与推进卡的「返回任务池」都走这一条：默认进任务页 + 自带全量清单
+  const card = renderTaskListPanel(root, { cwd: workspaceOf(root) }) as any;
+  const pages = (card.body.elements as any[]).filter((el: any) =>
+    String(el.element_id ?? "").startsWith("panel_"),
+  );
+  assert.equal(pages.find((el: any) => el.element_id === "panel_tasks")?.expanded, true, "默认展开任务页");
+  const panel = panelOf(card);
+  assert.equal(panel.expanded, true, "首屏清单要直接展开，不能默认收起");
+  assert.equal(panel.header.title.content, `全部任务（${total} 条）`);
+  assert.equal(taskRowsOf(panel).length, LIST_PAGE_SIZE, "清单按第一页给，不一次塞全量");
+  // 点过的清单不吃统计：统计里的临时池/版本池条数要同时算进同一张卡
+  const stats = String((card.body.elements as any[])[0].content ?? "");
+  assert.ok(stats.includes(String(total)), `统计区与清单条数要一致：${stats}`);
 });

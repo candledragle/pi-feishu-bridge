@@ -11,7 +11,7 @@
  * 布局顺序：统计 → 提示条 → 本页按钮（或表单子视图）→ 结果区 → 返回按钮。
  * 默认页是「任务」：面板一打开就展开任务组的二级操作，不用先点一层（2026-12-03 用户要求）。
  */
-import { backRow, formElements, pageElements, type PanelFormRender } from "./pool-panel-pages.ts";
+import { backRow, formElements, pagePanels, type PanelFormRender } from "./pool-panel-pages.ts";
 import { noticeElement, viewPanel } from "./pool-panel-ui.ts";
 import {
   MAX_CARD_COLLECTIONS,
@@ -87,7 +87,8 @@ export function buildPoolPanelCard(
     if (options.view) elements.push(viewPanel(options.view));
     elements.push(backRow(options.form.kind));
   } else {
-    elements.push(...pageElements(page, { cwd: options.cwd }));
+    // 一级菜单是四个折叠面板：切页是客户端本地展开/收起，不再走卡片回调（原来每次点页签等约 2 秒）
+    elements.push(...pagePanels(page, { cwd: options.cwd }));
     if (options.view) elements.push(viewPanel(options.view));
   }
 
