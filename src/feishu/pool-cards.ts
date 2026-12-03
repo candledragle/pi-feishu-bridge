@@ -1,12 +1,14 @@
 /**
- * 任务池「推进到版本」交互卡片：多选任务 + 填版本号 + 提交。
+ * 任务池的两类交互卡片：
+ * - 「推进到版本」卡（多选任务 + 版本号）：斜杠命令没法勾选，勾选必须靠卡片控件；
+ * - 「草稿入池」卡（选池 + 任务集）：聊到一半的东西不该直接落库，得用户点头。
  *
- * 为什么是卡片：斜杠命令只能发一段文本，没法勾选；勾选必须靠卡片控件。
- * 卡片结构用 v1 的 form + multi_select_static（多选）+ input（版本号）+ form_submit，
- * 提交后飞书会把表单字段原样放进回调 value。
+ * 两张卡都已是 JSON 2.0（2026-12-03）：它们会被「面板就地换出」或从面板跳转过来，
+ * 2.0 源卡返回 v1 会报 200830/200671，所以升到同一代结构。
  */
 import type { PoolTask } from "./requirement-pool.ts";
 import { PLANNING_STAGE_DIR } from "./requirement-pool.ts";
+import { buttonRow, panelButton } from "./pool-panel-ui.ts";
 
 /** 卡片里最多能列多少个选项（再多用户也点不过来，且卡片有体量上限） */
 export const MAX_CARD_TASKS = 40;
@@ -184,44 +186,50 @@ export function buildDraftIntakeCard(
   }
   const defaultPool = draft.pool === "版本池" ? "版本池" : "临时池";
   return {
-    config: { wide_screen_mode: true },
+    schema: "2.0",
+    config: { wide_screen_mode: true, update_multi: true },
     header: {
       template: "turquoise",
       title: { tag: "plain_text", content: "把需求草稿加入任务池" },
     },
-    elements: [
-      { tag: "markdown", content: body.join("\n") },
-      {
-        tag: "form",
-        name: "draft_form",
-        elements: [
-          {
-            tag: "select_static",
-            name: "pool",
-            // v1 卡片没有 defaultValue，默认值靠 placeholder 表达；未选时按临时池算
-            placeholder: { tag: "plain_text", content: `进哪个池（默认${defaultPool}）` },
-            options: [
-              { text: { tag: "plain_text", content: "临时池" }, value: "临时池" },
-              { text: { tag: "plain_text", content: "版本池" }, value: "版本池" },
-            ],
-          },
-          {
-            tag: "input",
-            name: "collection",
-            placeholder: { tag: "plain_text", content: "任务集（可留空，不存在会自动建）" },
-            max_length: 30,
-          },
-          {
-            tag: "button",
-            name: "draft_submit",
-            text: { tag: "plain_text", content: "确认入池" },
-            type: "primary",
-            action_type: "form_submit",
-            value: { op: "draft-add" },
-          },
-        ],
-      },
-    ],
+    body: {
+      elements: [
+        { tag: "markdown", content: body.join("\n") },
+        {
+          tag: "form",
+          name: "draft_form",
+          elements: [
+            {
+              tag: "select_static",
+              name: "pool",
+              // 默认值靠 placeholder 表达；未选时按草稿里的池（缺省临时池）算
+              placeholder: { tag: "plain_text", content: `进哪个池（默认${defaultPool}）` },
+              options: [
+                { text: { tag: "plain_text", content: "临时池" }, value: "临时池" },
+                { text: { tag: "plain_text", content: "版本池" }, value: "版本池" },
+              ],
+            },
+            {
+              tag: "input",
+              name: "collection",
+              placeholder: { tag: "plain_text", content: "任务集（可留空，不存在会自动建）" },
+              max_length: 30,
+            },
+            {
+              tag: "button",
+              name: "draft_submit",
+              text: { tag: "plain_text", content: "确认入池" },
+              type: "primary",
+              action_type: "form_submit",
+              form_action_type: "submit",
+              value: { op: "draft-add" },
+            },
+          ],
+        },
+        // 不想入池时一键回面板，不用再发 /pool
+        buttonRow([panelButton("← 返回任务池", { op: "back-to-pool" })]),
+      ],
+    },
   };
 }
 
@@ -235,28 +243,19 @@ export function parseDraftIntakeValue(value: unknown, formValue?: unknown): Draf
   return { pool, collection };
 }
 
-/** 面板与说明文案共用的命令清单（用户不用背，点「全部命令」就能看到） */
+/** 面板「设置 → 命令说明」的正文；斜杠命令只留 /pool，其余全在面板里点 */
 export function poolHelpText(): string {
   return [
-    "【任务池：临时池 / 版本池 · 任务集是独立分组（不属于池）】",
-    "· /pool — 打开按钮面板（新建 / 看池 / 推进 / 说明）",
-    "· /pool-add — 把会话里聊出来的需求草稿入池（推荐：先看草稿再选池选集）",
-    "· /stage-owners 开发中 @张三 @李四 — 绑定该阶段固定 @ 人（绑一次，之后所有任务自动 @）",
-    "· /pool-new <描述> [临时池|版本池] — 建一条规划中任务（默认临时池）",
-    "· /pool-edit <序号> <补充内容> — 把补充内容追加到该任务的 01-需求.md",
-    "· 任何命令不带参数直接发（如 /pool-move）→ 会回一张参数卡片，选完点「执行」",
-    "· /pool-temp、/pool-version — 看两个池的清单（每条带序号）",
-    "· /pool-push — 勾选卡片推进到版本；也可 /pool-push 1,3 1.4.0",
-    "· /pool-move <序号|ID> <临时池|版本池> — 换池（已推进的任务也能换；任务集归属不受影响）",
-    "· /pool-undo <序号|ID> — 撤销推进，退回规划中",
-    "· /collection-new <名字>、/collection-list — 任务集（独立分组，可加任意池的任务；名字可带空格）",
-    "· /task-move <序号|ID> <任务集> — 归集（集不存在自动建，可跨池）",
-    "· /collection-move <任务集> <池> — 把该集下的任务整体换池（集本身不属于池）",
-    "· /version-new <版本号>、/version-close <版本号> — 建版本 / 关版本（close 不做发版校验）",
-    "· /version-complete <版本号> [--force] — 完成版本：先校验版本内需求全部已发生产，再关闭并 @所有人 播报到运营群（空版本加 --force）",
-    "· /version-list — 版本需求数与状态分布",
-    "· /collection-rename <旧集名> | <新集名>、/collection-delete <集> [--force] — 任务集改名 / 删除（名字带空格时用 | 分隔）",
-    "· /pool-sync — 从 feedback 多维表格拉新问题入版本池",
-    "序号就是 /pool-temp 列表里每条前面的数字，不用抄长 ID。",
+    "【任务池面板：全部操作都在卡片里点，不用记命令】",
+    "任务集是独立分组（不属于任何池），可装任意池的任务，且允许并存多个。",
+    "",
+    "**任务页** — 看临时池 / 看版本池 / 看全部任务 / 推进到版本 / ＋新建任务 / 改任务说明 / 撤销推进 / 任务换池 / 移入任务集 / 草稿入池 / 同步需求池",
+    "**版本页** — 新建版本 / 关闭版本（close 不做发版校验）/ 完成版本（先校验版本内需求全部已发生产，再播报到运营群）/ 版本清单与发版审查",
+    "**任务集页** — 看任务集 / ＋新建任务集 / 集改名 / 删除任务集 / 集内任务整体换池",
+    "**设置页** — 绑定阶段固定 @ 人（绑一次，之后任务流转到该阶段自动 @）/ 命令说明",
+    "",
+    "· 所有操作点完结果直接显示在面板里，不再另发消息",
+    "· 面板一次只显示一个表单，填完点执行；刷新后输入框会清空（飞书卡片限制）",
+    "· 建任务时任务集可不选（= 不归集），之后用「移入任务集」再归集",
   ].join("\n");
 }

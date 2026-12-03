@@ -104,17 +104,33 @@ function taskOptions(tasks: PoolTask[], promoted: ArgFormPromoted[]) {
   return options;
 }
 
-/** 生成参数卡片；数据不足时返回 undefined（调用方回退成文本用法提示） */
-export function buildArgFormCard(
+/**
+ * 一张参数表单的组成部分（不含卡片外壳）。
+ * 任务池面板要把它塞进自己的 2.0 卡里就地渲染，斜杠命令则包成独立卡片，故拆成两层。
+ */
+export type ArgFormElements = {
+  /** 表单标题（卡片 header 或面板里的小标题） */
+  title: string;
+  /** 说明文字（含「选项过多」提示），调用方渲染成 markdown */
+  hint: string;
+  /** 表单内容：字段 + 提交按钮（飞书要求提交按钮必须在 form 容器内） */
+  elements: Array<Record<string, unknown>>;
+};
+
+/**
+ * 只生成表单内容（字段 + 提交按钮），供卡片与任务池面板共用。
+ *
+ * `panel: true` 时提交按钮的值多带一个标记：卡片回调据此把结果**回填到面板里**，
+ * 而不是另发一条文本消息（用户要求：所有任务池操作都在面板里完成）。
+ */
+export function buildArgFormElements(
   kind: ArgFormKind,
   data: ArgFormData,
   /** 卡片自带工作区根：回调发生在 daemon 进程里，process.cwd() 可能不是用户点卡片的地方 */
-  options: { cwd?: string } = {},
-): Record<string, unknown> | undefined {
+  options: { cwd?: string; panel?: boolean } = {},
+): ArgFormElements | undefined {
   const meta = FORM_META[kind];
-  const elements: Array<Record<string, unknown>> = [
-    { tag: "markdown", content: meta.hint },
-  ];
+  const elements: Array<Record<string, unknown>> = [];
   let select: Record<string, unknown> | undefined;
 
   switch (kind) {
@@ -216,21 +232,40 @@ export function buildArgFormCard(
     text: { tag: "plain_text", content: "执行" },
     type: "primary",
     action_type: "form_submit",
-    value: { op: "arg-form", form: kind, ...(options.cwd ? { cwd: options.cwd } : {}) },
+    // 2.0 卡片的表单按钮要写 form_action_type；1.0 老卡多写这个属性不报错
+    form_action_type: "submit",
+    value: {
+      op: "arg-form",
+      form: kind,
+      ...(options.panel ? { panel: true } : {}),
+      ...(options.cwd ? { cwd: options.cwd } : {}),
+    },
   });
 
+  return { title: meta.title, hint: `${meta.hint}${truncated}`, elements };
+}
+
+/** 生成参数卡片；数据不足时返回 undefined（调用方回退成文本用法提示） */
+export function buildArgFormCard(
+  kind: ArgFormKind,
+  data: ArgFormData,
+  /** 卡片自带工作区根：回调发生在 daemon 进程里，process.cwd() 可能不是用户点卡片的地方 */
+  options: { cwd?: string; panel?: boolean } = {},
+): Record<string, unknown> | undefined {
+  const built = buildArgFormElements(kind, data, options);
+  if (!built) return undefined;
   return {
     config: { wide_screen_mode: true, update_multi: true },
     header: {
       template: "blue",
-      title: { tag: "plain_text", content: meta.title },
+      title: { tag: "plain_text", content: built.title },
     },
     elements: [
-      { tag: "markdown", content: `**${meta.title}**\n${meta.hint}${truncated}` },
+      { tag: "markdown", content: `**${built.title}**\n${built.hint}` },
       {
         tag: "form",
         name: "arg_form",
-        elements,
+        elements: built.elements,
       },
     ],
   };

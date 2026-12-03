@@ -30,13 +30,17 @@ const roots: string[] = [];
 
 test("TC-POOL-94 面板新建任务可选任务集，不选则不归集", () => {
   // 有任务集：下拉里先放「不归集」，再列现有集（集不属于池，只显示集名）
-  const card = buildPoolPanelCard({
-    tempCount: 1,
-    versionCount: 0,
-    collectionCount: 1,
-    looseCount: 0,
-    collections: [{ name: "测试集" }],
-  });
+  // 建任务表单现在是「表单子视图」，不再和面板根层共存
+  const card = buildPoolPanelCard(
+    {
+      tempCount: 1,
+      versionCount: 0,
+      collectionCount: 1,
+      looseCount: 0,
+      collections: [{ name: "测试集" }],
+    },
+    { form: { kind: "new-task" } },
+  );
   const form = ((card as any).body.elements as any[]).find((el) => el.name === "pool_new_form");
   assert.ok(form, "缺新建任务表单");
   const select = (form.elements as any[]).find((el: any) => el.name === "collection");
@@ -63,7 +67,10 @@ test("TC-POOL-94 面板新建任务可选任务集，不选则不归集", () => 
   });
 
   // 没建过任何集：不渲染一个只有「不归集」的下拉
-  const bare = buildPoolPanelCard({ tempCount: 0, versionCount: 0, collectionCount: 0, looseCount: 0 });
+  const bare = buildPoolPanelCard(
+    { tempCount: 0, versionCount: 0, collectionCount: 0, looseCount: 0 },
+    { form: { kind: "new-task" } },
+  );
   const bareForm = ((bare as any).body.elements as any[]).find((el) => el.name === "pool_new_form");
   assert.equal((bareForm.elements as any[]).some((el: any) => el.name === "collection"), false);
 });
@@ -103,8 +110,11 @@ test("TC-POOL-29 /pool 与 /pool-undo 解析", () => {
   assert.equal(parsePoolCommand("pool"), undefined);
 });
 
-test("TC-POOL-30 面板卡片：有新建表单 + 五个按钮", () => {
-  const card = buildPoolPanelCard({ tempCount: 3, versionCount: 5, collectionCount: 2, looseCount: 4 });
+test("TC-POOL-30 面板任务页：四页导航 + 操作按钮，表单只作为子视图", () => {
+  const card = buildPoolPanelCard(
+    { tempCount: 3, versionCount: 5, collectionCount: 2, looseCount: 4 },
+    { page: "tasks" },
+  );
   assert.equal((card.header as any).title.content, "任务池面板");
   const json = JSON.stringify(card);
   // 摘要里带四个数字
@@ -112,35 +122,38 @@ test("TC-POOL-30 面板卡片：有新建表单 + 五个按钮", () => {
     assert.ok(json.includes(expect), `卡片缺少摘要「${expect}」`);
   }
   const elements = (card as any).body.elements as any[];
-  const form = elements.find((el) => el.tag === "form");
-  assert.ok(form, "缺少新建任务表单");
-  assert.equal(form.name, "pool_new_form");
-  // 输入框长度受飞书约束（≤1000），我们给 200
-  assert.equal(form.elements[0].max_length, 200);
   // 2.0 已废弃 `action` 容器，按钮改成 column_set 分栏摆放（见官方按钮文档）
   assert.equal(elements.some((el) => el.tag === "action"), false, "2.0 不能再用 action 容器");
   const rows = elements.filter((el) => el.tag === "column_set");
-  assert.ok(rows.length >= 2, "按钮分两行摆（一行 5 个在窄屏会挤）");
-  // 回调值仍在 behaviors[].value（与 v1 的 btn.value 等价）
+  assert.ok(rows.length >= 3, "导航一行 + 操作至少两行");
+  // 第一行是分组导航：任务 / 版本 / 任务集 / 设置
+  const nav = rows[0].columns.flatMap((col: any) => col.elements);
+  assert.deepEqual(
+    nav.map((btn: any) => btn.behaviors[0].value.page),
+    ["tasks", "versions", "collections", "settings"],
+  );
+  assert.equal(nav[0].type, "primary", "当前页要高亮");
+  // 任务页把「池子命令」全换成了按钮：看三个清单 / 推进 / 建改换池 / 归集 / 草稿 / 同步
   const ops = rows
+    .slice(1)
     .flatMap((el: any) => el.columns)
     .flatMap((col: any) => col.elements)
     .map((btn: any) => btn.behaviors[0].value.op);
-  assert.deepEqual(
-    ops,
-    ["list", "list", "list", "collections", "push-card", "help"],
-    "第三个 list 是「看全部任务」（不带 pool），collections 是任务集按钮",
-  );
-  // 建任务集是独立 form，字段名与建任务那个 form 错开，否则 formValue 按 name 合并会串味
-  const colForm = elements.find((el) => el.name === "pool_collection_form");
-  assert.ok(colForm, "缺少建任务集表单");
-  const colInput = (colForm as any).elements.find((el: any) => el.tag === "input");
-  assert.equal(colInput.name, "collection_name");
-  assert.equal(colInput.max_length, 30, "集名上限与 ensureCollection 保持一致（30 字）");
-  // 任务集与池解耦：建集表单里不再有「挂在哪个池」的下拉
-  const colSelect = (colForm as any).elements.find((el: any) => el.tag === "select_static");
-  assert.equal(colSelect, undefined, "建任务集表单不应再有池下拉");
-  assert.equal((colForm as any).elements.at(-1).behaviors[0].value.op, "collection-new");
+  assert.deepEqual(ops, [
+    "list",
+    "list",
+    "list",
+    "push-card",
+    "form",
+    "form",
+    "form",
+    "form",
+    "form",
+    "draft-open",
+    "pool-sync",
+  ]);
+  // 建任务 / 建任务集都改成了表单子视图：根层不再常驻 form（2.0 的 form 只能放根层且一次只显示一个）
+  assert.equal(elements.filter((el) => el.tag === "form").length, 0);
 });
 
 test("TC-POOL-31 面板回调解析：新建 / 看池 / 帮助 / 未知", () => {
@@ -231,34 +244,14 @@ test("TC-POOL-34 撤销支持序号，且 runPoolCommand 直接可用", () => {
   assert.ok(list.includes("可以直接用序号"), list);
 });
 
-test("TC-POOL-35 命令说明覆盖全部池命令（含 /version-complete）", () => {
+test("TC-POOL-35 命令说明讲清四页操作（不再教用户敲斜杠命令）", () => {
   const help = poolHelpText();
-  // 与 requirement-pool.ts 的 POOL_COMMAND_NAMES 逐条对齐：漏一条就是用户看不到入口
-  const all = [
-    "/pool ",
-    "/pool-undo",
-    "/pool-new",
-    "/pool-edit",
-    "/pool-add",
-    "/stage-owners",
-    "/pool-temp",
-    "/pool-version",
-    "/pool-push",
-    "/pool-move",
-    "/version-list",
-    "/pool-sync",
-    "/version-new",
-    "/version-close",
-    "/version-complete",
-    "/collection-rename",
-    "/collection-delete",
-    "/collection-new",
-    "/collection-list",
-    "/task-move",
-    "/collection-move",
-  ];
-  for (const cmd of all) {
-    assert.ok(help.includes(cmd), `说明缺少 ${cmd}`);
+  // 2026-12-03 起任务池只保留 /pool：说明改成「哪一页能做什么」，不再列命令清单
+  for (const expect of ["任务页", "版本页", "任务集页", "设置页", "不再另发消息"]) {
+    assert.ok(help.includes(expect), `说明缺少「${expect}」`);
+  }
+  for (const legacy of ["/pool-new", "/pool-undo", "/collection-new", "/version-new", "/stage-owners"]) {
+    assert.equal(help.includes(legacy), false, `命令 ${legacy} 已并入面板，说明里不该再出现`);
   }
   // 不存在 /pool-list 这条命令，说明里也不能写它
   assert.equal(help.includes("/pool-list"), false, "help 里不能出现不存在的 /pool-list");
@@ -342,7 +335,18 @@ test("TC-POOL-38 面板就地刷新：2.0 结构 + 结果进折叠面板 + 提�
   assert.ok(panel.elements[0].content.includes("登录页卡顿"));
   // 两个 form 必须留在根节点（2.0 的 form 不可被嵌入），改布局时不能把它们塞进面板里
   assert.equal(panel.elements.some((el: any) => el.tag === "form"), false, "form 不能嵌进折叠面板");
-  assert.equal(elements.filter((el) => el.tag === "form").length, 2);
+  // 面板根层不再常驻表单：建任务 / 建集都是点按钮后才出现的子视图
+  assert.equal(elements.filter((el) => el.tag === "form").length, 0);
+  // 子视图里只出现这一个表单，字段名不与参数表单的 v1/v2 撞（formValue 按 name 合并整卡）
+  const formCard = buildPoolPanelCard(
+    { tempCount: 0, versionCount: 0, collectionCount: 0, looseCount: 0 },
+    { form: { kind: "new-task" } },
+  ) as any;
+  const forms = (formCard.body.elements as any[]).filter((el) => el.tag === "form");
+  assert.equal(forms.length, 1, "一次只渲染一个表单");
+  assert.equal(forms[0].name, "pool_new_form");
+  // 输入框长度受飞书约束（≤1000），我们给 200
+  assert.equal(forms[0].elements[0].max_length, 200);
 
   // 超长清单截断并留提示，避免整张卡超体量发不出去
   const long = buildPoolPanelCard(

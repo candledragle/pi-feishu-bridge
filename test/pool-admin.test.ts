@@ -263,6 +263,9 @@ test("TC-POOL-49 /pool-edit：无参发卡片、有参追加到 01-需求.md", (
   assert.ok(runPoolCommand(base, { kind: "edit", id: "99", text: "x" }).includes("超出范围"));
   assert.ok(runPoolCommand(base, { kind: "edit", id: "R-不存在", text: "x" }).includes("找不到"));
 
-  // 帮助里能看到这条命令
-  assert.ok(poolHelpText().includes("/pool-edit"), poolHelpText());
+  // 2026-12-03 起任务池只保留 /pool：说明改成「哪一页能做什么」，不再列命令
+  const help = poolHelpText();
+  assert.ok(help.includes("改任务说明"), help);
+  assert.ok(help.includes("任务页"), help);
+  assert.equal(help.includes("/pool-edit"), false, "命令已并入面板，说明里不该再教用户敲命令");
 });

@@ -250,13 +250,25 @@ test("TC-F-RELEASE-002-44 混合批次推进：只给真正被推进的需求建
   assert.match(readFileSync(join(root, "分析中", "R-A", "manifest.json"), "utf8"), /"version":\s*"1\.0"/, "真推进的那条落到分析中");
 });
 
-test("TC-F-RELEASE-002-44 建群入参用 promoteResult.promoted，不得回退成原始 ids", async () => {
-  // 静态守卫：message-handler 的 push 分支若又传原始 ids，混合批次会把老需求也建一遍群（重复播报 + 头像回退）
-  const source = readFileSync(join(import.meta.dirname, "..", "src", "feishu", "message-handler.ts"), "utf8");
-  assert.match(source, /promoteResult\.promoted/, "必须用推进结果建群");
+test("TC-F-RELEASE-002-44 建群入参用推进结果 promoted，不得回退成原始 ids", async () => {
+  // 静态守卫：2026-12-03 起 /pool-push 并入面板，推进提交落在 pool-panel-callbacks.ts
+  // （面板「推进到版本」+ 推进卡提交），守卫跟着搬家；message-handler 已不承接推进逻辑。
+  const dir = join(import.meta.dirname, "..", "src", "feishu");
+  const callbacks = readFileSync(join(dir, "pool-panel-callbacks.ts"), "utf8");
+  assert.match(
+    callbacks,
+    /provisionGroupsFor\(transport, process\.cwd\(\), result\.promoted/,
+    "必须用推进结果建群",
+  );
+  for (const name of ["pool-panel-callbacks.ts", "card-actions.ts", "message-handler.ts"]) {
+    const source = readFileSync(join(dir, name), "utf8");
+    assert.ok(!/provisionGroupsFor\([^)]*\.ids/.test(source), `${name} 不许把原始 ids 传给 provisionGroupsFor`);
+  }
+
+  const handler = readFileSync(join(dir, "message-handler.ts"), "utf8");
   assert.ok(
-    !/provisionGroupsFor\(transport, cwd, command\.command\.ids/.test(source),
-    "不许再把原始 ids 传给 provisionGroupsFor",
+    !/await provisionGroupsFor\(/.test(handler),
+    "消息入口已不直接建群，建群只走卡片回调那条路（函数定义还留在这里供回调层引用）",
   );
 });
 

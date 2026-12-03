@@ -151,7 +151,7 @@ test("TC-POOL-55 入池卡片：结构带池下拉 / 任务集输入框 / 确认
     false,
     "2026-12-01T00:00:00.000Z",
   ) as any;
-  const form = card.elements.find((e: any) => e.tag === "form");
+  const form = card.body.elements.find((e: any) => e.tag === "form");
   assert.equal(form.name, "draft_form");
   const select = form.elements.find((e: any) => e.tag === "select_static");
   assert.equal(select.name, "pool");
@@ -163,7 +163,7 @@ test("TC-POOL-55 入池卡片：结构带池下拉 / 任务集输入框 / 确认
   assert.equal(button.action_type, "form_submit");
   assert.equal(button.value.op, "draft-add");
   // 卡片正文带上草稿内容，用户点之前能看见
-  const markdown = card.elements.find((e: any) => e.tag === "markdown").content as string;
+  const markdown = card.body.elements.find((e: any) => e.tag === "markdown").content as string;
   assert.match(markdown, /草稿入池/);
   assert.match(markdown, /背景说明/);
 
@@ -177,6 +177,6 @@ test("TC-POOL-55 入池卡片：结构带池下拉 / 任务集输入框 / 确认
 
   // 过时草稿要在卡片上给出提示，避免用户照着三天前的草稿落库
   const staleCard = buildDraftIntakeCard({ title: "旧", desc: "旧草稿" }, true, "2026-11-20T00:00:00.000Z") as any;
-  const staleMarkdown = staleCard.elements.find((e: any) => e.tag === "markdown").content as string;
+  const staleMarkdown = staleCard.body.elements.find((e: any) => e.tag === "markdown").content as string;
   assert.match(staleMarkdown, /可能已过时/);
 });

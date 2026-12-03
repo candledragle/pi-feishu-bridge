@@ -1,0 +1,102 @@
+/**
+ * 任务池面板（/pool）的类型与常量。
+ *
+ * 单独一层是为了断开循环依赖：卡片组装（pool-panel-card）、页面组装（pool-panel-pages）、
+ * 回调处理（pool-panel-actions）三处都要用这些类型，放在任一处都会形成互相 import。
+ *
+ * 2026-12-03 用户要求「任务池相关的斜杠命令只保留 /pool，其他命令集成到面板」：
+ * 面板因此有了「页」的概念（任务 / 版本 / 任务集 / 设置），一页只放一类操作，
+ * 参数表单改为子视图（同一张卡里一次只渲染一个表单，飞书 formValue 按字段名合并，
+ * 多个表单共用 v1/v2 会串味）。
+ */
+import type { ArgFormKind } from "./arg-forms.ts";
+
+/** 新建任务时可选的任务集个数上限（与参数卡片保持一致） */
+export const MAX_CARD_COLLECTIONS = 20;
+
+/** 任务集下拉里「不归集」的占位值：飞书下拉的空值不可靠，用显式标记 */
+export const NO_COLLECTION = "__none__";
+
+/** 面板要展示的统计（由调用方从需求池现算，卡片本身不读盘） */
+export type PoolPanelStats = {
+  tempCount: number;
+  versionCount: number;
+  collectionCount: number;
+  /** 还没归集的任务数（引导用户去任务集页归集） */
+  looseCount: number;
+  /** 现有任务集名称（任务集不属于池）：新建任务时下拉里可选，也可不选 */
+  collections?: Array<{ name: string }>;
+};
+
+/** 面板的页：概览只做入口，其余四页各自装一类操作 */
+export type PoolPanelPage = "overview" | "tasks" | "versions" | "collections" | "settings";
+
+/** 导航按钮的顺序与文案（概览页与各子页共用，保证顺序一致） */
+export const POOL_PANEL_PAGES: ReadonlyArray<{ page: PoolPanelPage; label: string }> = [
+  { page: "tasks", label: "任务" },
+  { page: "versions", label: "版本" },
+  { page: "collections", label: "任务集" },
+  { page: "settings", label: "设置" },
+];
+
+/**
+ * 面板里能渲染的表单：
+ * - `new-task`：建任务（描述 + 池 + 任务集）
+ * - `stage-owners`：阶段固定 @ 人（阶段 + 姓名，卡片不能 @ 人，所以填名字让后端解析）
+ * - 其余是参数表单（与斜杠命令一一对应）
+ */
+export type PoolPanelFormKind = ArgFormKind | "new-task" | "stage-owners" | "stage-owners-clear";
+
+/** 面板上的按钮动作 */
+export type PoolPanelAction =
+  /** 切页：同一张卡内换一组按钮，不新发消息 */
+  | { op: "page"; page: PoolPanelPage }
+  /** 打开参数表单（子视图）：同一时刻只渲染一个表单 */
+  | { op: "form"; kind: PoolPanelFormKind }
+  /** pool 缺省 = 两个池一起看（跨池筛选）；page 决定执行完停在哪一页 */
+  | { op: "list"; pool?: "临时池" | "版本池"; page?: PoolPanelPage }
+  | { op: "push-card" }
+  /** 命令说明：并入设置页，不再单独发一条长消息 */
+  | { op: "help" }
+  /** 看任务集：池里没任务时也能看见建过哪些集 */
+  | { op: "collections" }
+  /** 建任务集：名字为空时把空串交给上层报错，不要静默丢弃（任务集不属于池） */
+  | { op: "collection-new"; name: string }
+  | { op: "new"; pool: "临时池" | "版本池"; desc: string; /** 空串 = 不归集 */ collection: string }
+  /** 打开草稿入池卡（有草稿时把这张卡换成就地填池选集的卡） */
+  | { op: "draft-open" };
+
+/**
+ * 面板里的一块结果区（点按钮后就地展示，不再单独发一条消息）。
+ * 标题与正文都是 markdown 纯文本，由调用方组装（卡片本身不查数据）。
+ */
+export type PoolPanelView = {
+  /** 折叠面板标题，如「临时池（3 条）」 */
+  title: string;
+  /** 正文（markdown） */
+  content: string;
+};
+
+/** 面板顶部的一次性结果提示（建任务成功/失败等） */
+export type PoolPanelNotice = {
+  level: "success" | "error" | "info";
+  content: string;
+};
+
+export const NOTICE_ICON: Record<PoolPanelNotice["level"], string> = {
+  success: "✅",
+  error: "⚠️",
+  info: "ℹ️",
+};
+
+/**
+ * 表单属于哪一页（打开表单时停在该页，「返回」按钮也回这一页）。
+ * 参数表单按前缀归组：version-* 归版本页、collection-* 归任务集页、其余归任务页。
+ */
+export function pageOfForm(kind: PoolPanelFormKind): PoolPanelPage {
+  if (kind === "new-task") return "tasks";
+  if (kind.startsWith("stage-owners")) return "settings";
+  if (kind.startsWith("version-")) return "versions";
+  if (kind.startsWith("collection-")) return "collections";
+  return "tasks";
+}

@@ -19,17 +19,14 @@ import { debugLog } from "./debug.ts";
 import { loadConfig } from "./config.ts";
 import { setRuntimeConfig } from "./runtime-config.ts";
 import { isScheduleActionValue } from "./schedule-cards.ts";
-import {
-  buildDraftIntakeCard,
-  parseDraftIntakeValue,
-  parsePoolPanelActionValue,
-  parsePoolPushActionValue,
-} from "./pool-cards.ts";
-import { handlePoolPanelAction, renderPoolPanel } from "./pool-panel-actions.ts";
+import { buildDraftIntakeCard, parseDraftIntakeValue } from "./pool-cards.ts";
+import { renderPoolPanel } from "./pool-panel-actions.ts";
+import { handlePoolCardCallback } from "./pool-panel-callbacks.ts";
 import { createPlannedTask, poolRootOf, promoteToVersion } from "./requirement-pool.ts";
-import { provisionGroupsFor } from "./message-handler.ts";
+import { provisionGroupsFor } from "./provision-groups.ts";
 import { isVersionClosed } from "./versions.ts";
 import { buildArgFormCommand, isArgFormKind } from "./arg-forms.ts";
+import { pageOfForm } from "./pool-panel-types.ts";
 import { readPoolIntentForm } from "./nl-pool-intent.ts";
 import { parsePoolCommand, runPoolCommand } from "./requirement-pool.ts";
 import { undoTaskWithNotice } from "./undo-notice.ts";
@@ -51,14 +48,6 @@ import type { ConversationRuntime } from "./runtime.ts";
 import type { FeishuScheduleService } from "./schedule-service.ts";
 import type { FeishuTransport } from "./transport.ts";
 import type { FeishuCardAction } from "./types.ts";
-
-/** 表单字段里勾选的任务数：用来区分「用户提交了但漏选版本号」与「陌生回调」 */
-function submittedPoolTaskCount(value: unknown): number {
-  if (!value || typeof value !== "object") return 0;
-  const raw = value as Record<string, unknown>;
-  const fields = (raw.form && typeof raw.form === "object" ? raw.form : raw) as Record<string, unknown>;
-  return Array.isArray(fields.ids) ? fields.ids.filter((v) => typeof v === "string").length : 0;
-}
 
 export function createCardActionHandler(
   conversations: ConversationRuntime,
@@ -84,35 +73,86 @@ export function createCardActionHandler(
       }
     }
 
-    // 参数表单卡片（命令缺参数时发的那张）：把选项组装成等价命令文本，走同一条执行路径
-    const argFormValue = action.value as { op?: string; form?: string } | undefined;
+    // 参数表单卡片：命令缺参数时单独发的那张，或面板里的表单子视图（value.panel === true）。
+    // 两条路径共用同一套「表单值 → 等价命令文本」还原逻辑，区别只在结果去哪：
+    // 独立卡回文本（原行为）；面板内表单把结果刷回面板卡片，不再另发消息。
+    const argFormValue = action.value as { op?: string; form?: string; panel?: boolean; cwd?: string } | undefined;
     if (argFormValue?.op === "arg-form" && typeof argFormValue.form === "string" && isArgFormKind(argFormValue.form)) {
       if (!transport) return;
-      const commandText = buildArgFormCommand(argFormValue.form, action.formValue as Record<string, unknown> | undefined);
+      const formKind = argFormValue.form;
+      // 卡片自带工作区根（arg-forms 写在 value.cwd 上）：不能拿 daemon 的 process.cwd()
+      const formCwd = argFormValue.cwd || process.cwd();
+      const panelMode = argFormValue.panel === true;
+      const panelRoot = panelMode ? poolRootOf(formCwd) : undefined;
+      const panelPage = pageOfForm(formKind);
+      const commandText = buildArgFormCommand(formKind, action.formValue as Record<string, unknown> | undefined);
       const parsed = commandText ? parsePoolCommand(commandText) : undefined;
       if (!commandText || !parsed) {
+        // 面板模式要把人留在表单里（输入清空是飞书卡片固有行为），不能只回一句文字
+        if (panelRoot) {
+          return renderPoolPanel(panelRoot, {
+            formKind,
+            cwd: formCwd,
+            notice: { level: "error", content: "参数不完整，没有执行。重新填写后点「执行」；要换表单点下面的「← 返回」。" },
+          });
+        }
         await transport.sendText(action.chatId, "参数不完整，没有执行。请重新发命令再选一次。");
         return;
       }
       const requesterName = await resolveUserName(action.operatorOpenId ?? "", loadConfig());
-      // 卡片自带工作区根（arg-forms 写在 value.cwd 上）：不能拿 daemon 的 process.cwd()
-      const formCwd = (argFormValue as { cwd?: string }).cwd || process.cwd();
       // 关闭版本要校验「全部已发生产」并播报到运营群：与文本命令走同一条异步路径
       if (parsed.kind === "version-close" || parsed.kind === "version-complete") {
         const version = parsed.version;
-        // 先回执再跑：关版本要翻目录、可能翻页找播报群，慢的时候用户会以为按钮没生效。
-        // 后台跑不 await：卡片回调同步返回，等完整流程会顶到飞书回调超时。
+        const runClose = () =>
+          completeVersionWithNotice({
+            transport,
+            cwd: formCwd,
+            version,
+            operatorOpenId: action.operatorOpenId,
+            operatorName: requesterName,
+            force: parsed.kind === "version-complete" ? parsed.force : false,
+            forceReason:
+              parsed.kind === "version-complete" && parsed.force ? "表单提交带 --force 关闭空版本" : undefined,
+          });
+        // 面板模式：先把卡刷成「处理中」，跑完再 patch 回同一张卡。
+        // 关版本要翻目录、可能翻页找播报群，等它完成会顶到飞书回调超时。
+        if (panelRoot) {
+          void runClose()
+            .then((text) =>
+              transport.updateCard(
+                action.messageId,
+                renderPoolPanel(panelRoot, {
+                  page: panelPage,
+                  cwd: formCwd,
+                  view: { title: `版本 ${version} 关闭结果`, content: text },
+                }),
+              ),
+            )
+            .catch((error: unknown) => {
+              const message = error instanceof Error ? error.message : String(error);
+              debugLog("feishu.release.arg_form_complete_failed", { version, error: message });
+              return transport.updateCard(
+                action.messageId,
+                renderPoolPanel(panelRoot, {
+                  page: panelPage,
+                  cwd: formCwd,
+                  notice: { level: "error", content: `关闭版本 ${version} 失败：${message}` },
+                }),
+              );
+            });
+          debugLog("feishu.release.arg_form_complete", { version, panel: true });
+          return renderPoolPanel(panelRoot, {
+            page: panelPage,
+            cwd: formCwd,
+            notice: {
+              level: "info",
+              content: `正在关闭版本 ${version}，完成后结果刷新在这张卡片里，并播报到运营群。`,
+            },
+          });
+        }
+        // 先回执再跑：慢的时候用户会以为按钮没生效。后台跑不 await：卡片回调同步返回。
         await transport.sendText(action.chatId, `正在处理版本 ${version} 的关闭，完成后会在这里回执并播报到运营群。`);
-        void completeVersionWithNotice({
-          transport,
-          cwd: formCwd,
-          version,
-          operatorOpenId: action.operatorOpenId,
-          operatorName: requesterName,
-          force: parsed.kind === "version-complete" ? parsed.force : false,
-          forceReason:
-            parsed.kind === "version-complete" && parsed.force ? "表单提交带 --force 关闭空版本" : undefined,
-        })
+        void runClose()
           .then((text) => transport.sendText(action.chatId ?? "", text))
           .catch((error: unknown) => {
             const message = error instanceof Error ? error.message : String(error);
@@ -127,96 +167,17 @@ export function createCardActionHandler(
         parsed.kind === "undo"
           ? await undoTaskWithNotice(transport, formCwd, parsed.ref)
           : runPoolCommand(formCwd, parsed, requesterName, action.operatorOpenId);
-      // 表单里也能触发「推进」这类需要建群的命令时，这里只回文本，群由 /pool-push 卡片那条路径创建
+      if (panelRoot) {
+        return renderPoolPanel(panelRoot, {
+          page: panelPage,
+          cwd: formCwd,
+          view: { title: "执行结果", content: reply },
+          notice: { level: "success", content: "已执行，操作清单点「任务 / 版本 / 任务集」随时回看。" },
+        });
+      }
+      // 独立表单卡：表单里也可能触发「推进」这类需要建群的命令，这里只回文本，群由推进卡片那条路径创建
       await transport.sendText(action.chatId, reply);
-      debugLog("feishu.pool.arg_form", { form: argFormValue.form, command: commandText });
-      return;
-    }
-
-    // 草稿入池卡片（/pool-add）：读草稿 → 建任务 → 删草稿，全部复用 runPoolCommand 的 add 分支
-    const draftValue = action.value as { op?: string } | undefined;
-    if (draftValue?.op === "draft-add") {
-      if (!transport) return;
-      const draftAction = parseDraftIntakeValue(action.value, action.formValue);
-      if (!draftAction) return;
-      const requesterName = await resolveUserName(action.operatorOpenId ?? "", loadConfig());
-      const reply = runPoolCommand(
-        process.cwd(),
-        { kind: "add", pool: draftAction.pool, collection: draftAction.collection },
-        requesterName,
-        action.operatorOpenId,
-      );
-      await transport.sendText(action.chatId, reply);
-      debugLog("feishu.pool.draft_added", { pool: draftAction.pool, collection: draftAction.collection });
-      return;
-    }
-
-    // 自然语言建任务卡片（识别出池/任务集/版本后发的那张）：建任务 → 可选推进 → 可选拉群
-    const nlValue = action.value as { op?: string; session?: string; cwd?: string } | undefined;
-    if (nlValue?.op === "nl-new") {
-      if (!transport) return;
-      const intent = readPoolIntentForm((action.formValue ?? {}) as Record<string, unknown>);
-      if (!intent) {
-        await transport.sendText(action.chatId, "任务描述不能为空：在卡片里填一句说明再点「确认建任务」。");
-        return;
-      }
-      // 卡片自带工作区根：会话可能切过工作区，不能再用 daemon 的 process.cwd()
-      const root = poolRootOf(nlValue.cwd || process.cwd());
-      if (!root) {
-        await transport.sendText(action.chatId, "当前工作区下没有 知识库/需求池，无法建任务。");
-        return;
-      }
-      const created = createPlannedTask(root, {
-        desc: intent.desc,
-        pool: intent.pool,
-        collection: intent.collection,
-        requester: action.operatorOpenId,
-        requesterName: await resolveUserName(action.operatorOpenId ?? "", loadConfig()),
-        now: new Date(),
-      });
-      if (!created.ok || !created.id) {
-        await transport.sendText(action.chatId, `建任务失败：${created.error ?? "未知原因"}`);
-        return;
-      }
-      const lines = [
-        `已建任务 ${created.id}（${intent.pool}${intent.collection ? `，任务集：${intent.collection}` : ""}）`,
-      ];
-      if (intent.version) {
-        if (isVersionClosed(root, intent.version)) {
-          lines.push(`版本 ${intent.version} 已关闭，未推进；用 /pool-push ${created.id} <进行中版本> 推进`);
-        } else {
-          const result = promoteToVersion(root, [created.id], intent.version, new Date());
-          if (result.promoted.length > 0) {
-            lines.push(`已推进到 ${intent.version}（状态：分析中）`);
-            if (intent.wantGroup) {
-              // 群聊里点的卡片不拉全体成员：私聊默认拉全公司（用户就是在这个场景下要求的）
-              const groupLines = await provisionGroupsFor(
-                transport,
-                nlValue.cwd || process.cwd(),
-                result.promoted,
-                intent.version,
-                [action.operatorOpenId ?? ""],
-                { includeEveryone: nlValue.session !== "group" },
-              );
-              lines.push(...groupLines);
-            }
-          } else if (result.already.length > 0) {
-            lines.push(`= ${result.already.join("、")}，无需重复推进`);
-          }
-          for (const fail of result.failed) lines.push(`✗ ${fail.id}：${fail.error}`);
-        }
-      } else if (intent.wantGroup) {
-        lines.push("要拉群得先推进到某个版本：选一个版本重新提交，或建完后用 /pool-push 推进。");
-      }
-      await transport.sendText(action.chatId, lines.join("\n"));
-      debugLog("feishu.pool.nl_new", {
-        id: created.id,
-        pool: intent.pool,
-        collection: intent.collection,
-        version: intent.version,
-        wantGroup: intent.wantGroup,
-        session: nlValue.session,
-      });
+      debugLog("feishu.pool.arg_form", { form: formKind, command: commandText });
       return;
     }
 
@@ -319,74 +280,10 @@ export function createCardActionHandler(
       return;
     }
 
-    // 推进卡片上的「返回任务池」：把同一张卡换回面板（不另发消息）
-    if ((action.value as Record<string, unknown> | undefined)?.op === "back-to-pool") {
-      const root = poolRootOf(process.cwd());
-      if (!root) return undefined;
-      return renderPoolPanel(root, { cwd: process.cwd() });
-    }
-
-    // 任务池面板（/pool）：新建任务 / 看池 / 打开推进卡片 / 命令说明
-    // 2026-12-03 起全部**就地刷新原卡片**（以前每种操作都另发一条消息，点几下就刷屏），
-    // 结果区用折叠面板挂在按钮下方，所以这里直接 return 卡片而不是发文本。
-    const panelAction = parsePoolPanelActionValue(action.value, action.formValue);
-    if (panelAction) {
-      const root = poolRootOf(process.cwd());
-      if (!root) {
-        // 连需求池都找不到时没卡片可刷，只能回一句文本
-        if (transport && action.chatId) {
-          await transport.sendText(action.chatId, "当前工作区下没有 知识库/需求池，无法操作任务池。");
-        }
-        return undefined;
-      }
-      return await handlePoolPanelAction({ action, panelAction, cwd: process.cwd() });
-    }
-
-    // 任务池「推进到版本」卡片提交：表单字段在 formValue 里（飞书 form_submit 的形态）
-    const poolPushRaw = action.formValue ?? action.value;
-    const poolPush = parsePoolPushActionValue(poolPushRaw);
-    if (!poolPush && submittedPoolTaskCount(poolPushRaw) > 0) {
-      // 表单里版本号不是必填项（下拉预选 + 手填二者其一），两个都空时飞书不拦；
-      // 这里必须回一句可执行的话，否则用户点「确认推进」像没反应。
-      if (transport && action.chatId) {
-        await transport.sendText(
-          action.chatId,
-          "版本号必填：先在下拉里选一个已有版本，或在「新版本号」里填一个（如 1.2.0）后重新提交。",
-        );
-      }
-      return;
-    }
-    if (poolPush) {
-      if (!transport) return;
-      const chatId = action.chatId;
-      // daemon 的工作目录就是工作区根，卡片回调里没有会话 key，用 process.cwd() 找需求池
-      const root = poolRootOf(process.cwd());
-      if (!root) {
-        if (chatId) await transport.sendText(chatId, "当前工作区下没有 知识库/需求池，无法推进。");
-        return;
-      }
-      if (isVersionClosed(root, poolPush.version)) {
-        await transport.sendText(action.chatId, `版本 ${poolPush.version} 已关闭，不能推进；用 /version-new 起一个新版本号。`);
-        return;
-      }
-      const result = promoteToVersion(root, poolPush.ids, poolPush.version, new Date());
-      const lines: string[] = [];
-      if (result.promoted.length > 0) {
-        lines.push(`已推进到 ${poolPush.version}（状态：分析中）：${result.promoted.join("、")}`);
-      }
-      for (const dup of result.already) lines.push(`= ${dup}，无需重复推进`);
-      for (const fail of result.failed) lines.push(`✗ ${fail.id}：${fail.error}`);
-      // 推进成功的逐条建群并 @所有人（复用 handler 里那套：拉人、头像、播报、失败写 manifest）
-      const groupLines = result.promoted.length
-        ? await provisionGroupsFor(transport, process.cwd(), result.promoted, poolPush.version, [
-            action.operatorOpenId ?? "",
-          ])
-        : [];
-      lines.push(...groupLines);
-      if (chatId) await transport.sendText(chatId, lines.join("\n") || "没有可推进的任务。");
-      debugLog("feishu.pool.card_pushed", { ids: poolPush.ids, version: poolPush.version, lines: lines.length });
-      return;
-    }
+    // 任务池相关回调（面板按钮 / 推进卡提交 / 设置页表单）统一在 pool-panel-callbacks.ts；
+    // 这里只做一次分派：返回 false 说明不是池卡片，继续往下判断别的卡片类型。
+    const poolResult = await handlePoolCardCallback({ action, transport });
+    if (poolResult !== false) return poolResult;
 
     // feishu_ask 选择题：记录答案并原地刷新同一张卡
     const askAnswer = parseAskAnswerActionValue(action.value);

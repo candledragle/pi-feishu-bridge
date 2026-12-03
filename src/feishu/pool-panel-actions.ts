@@ -5,26 +5,36 @@
  * 面板分支以前每种操作都 sendText / createCard 另发一条，用户点几下就刷屏，
  * 结果还看不到统计与按钮。现在改成返回一张新面板卡（飞书把回调返回值当作原地更新），
  * 结果用折叠面板挂在按钮下方，表单输入会被重置（飞书固有行为）。
+ *
+ * 2026-12-03 第二轮：原先 20 条任务池斜杠命令全部收进这里（分页 + 表单子视图），
+ * 本文件只处理「纯卡片侧」的动作（切页、开表单、看清单、建任务/建集、开推进卡、开草稿卡）；
+ * 需要 transport 的动作（执行/同步/关闭版本/绑 @ 人）在 card-actions.ts 里就地处理并回填本面板。
  */
 import { debugLog } from "./debug.ts";
 import { loadConfig } from "./config.ts";
 import { ensureCollection, formatCollectionList, readCollections } from "./collections.ts";
+import type { ArgFormData } from "./arg-forms.ts";
 import {
   createPlannedTask,
   formatAllPoolList,
   formatPoolList,
   poolRootOf,
+  promotedTaskList,
   readPoolTasks,
 } from "./requirement-pool.ts";
+import { buildDraftIntakeCard, buildPoolPushCard, poolHelpText } from "./pool-cards.ts";
+import { isDraftStale, readPoolDraft } from "./pool-draft.ts";
 import {
   buildPoolPanelCard,
   type PoolPanelAction,
+  type PoolPanelFormKind,
   type PoolPanelNotice,
+  type PoolPanelPage,
   type PoolPanelStats,
   type PoolPanelView,
 } from "./pool-panel-card.ts";
-import { buildPoolPushCard, poolHelpText } from "./pool-cards.ts";
-import { openVersionNames } from "./versions.ts";
+import { pageOfForm } from "./pool-panel-types.ts";
+import { openVersionNames, readVersions } from "./versions.ts";
 import { resolveUserName } from "./user-name.ts";
 import type { FeishuCardAction } from "./types.ts";
 
@@ -42,16 +52,40 @@ export function readPoolPanelStats(root: string): PoolPanelStats {
   };
 }
 
-/** 组装一张「结果区可带 view / notice」的面板卡；所有按钮的返回值都走这里 */
+/** 参数表单要的选项数据（与斜杠命令的参数卡片共用同一份结构） */
+export function readArgFormData(root: string): ArgFormData {
+  return {
+    planning: readPoolTasks(root),
+    promoted: promotedTaskList(root).map((task) => ({
+      id: task.id,
+      name: task.name,
+      stage: task.dir.split("/").slice(-2)[0] ?? "",
+    })),
+    collections: readCollections(root).map((item) => ({ name: item.name })),
+    versions: readVersions(root).map((item) => ({ name: item.name, state: item.state })),
+  };
+}
+
+/** 组装一张面板卡；所有按钮的返回值都走这里 */
 export function renderPoolPanel(
   root: string,
-  options: { view?: PoolPanelView; notice?: PoolPanelNotice; cwd?: string } = {},
+  options: {
+    view?: PoolPanelView;
+    notice?: PoolPanelNotice;
+    page?: PoolPanelPage;
+    /** 表单子视图：给了就只渲染这个表单 */
+    formKind?: PoolPanelFormKind;
+    cwd?: string;
+  } = {},
 ): Record<string, unknown> {
+  const formKind = options.formKind;
   return buildPoolPanelCard(readPoolPanelStats(root), {
-    // 「版本管理」按钮要带工作区根：卡片回调里也能用它定位需求池
+    // 「版本清单」按钮要带工作区根：卡片回调里也能用它定位需求池
     cwd: options.cwd ?? root,
+    page: formKind ? pageOfForm(formKind) : options.page,
     view: options.view,
     notice: options.notice,
+    form: formKind ? { kind: formKind, data: readArgFormData(root) } : undefined,
   });
 }
 
@@ -71,6 +105,32 @@ export async function handlePoolPanelAction(input: {
     return undefined;
   }
 
+  // 切页：同一张卡内换一组按钮
+  if (panelAction.op === "page") {
+    return renderPoolPanel(root, { page: panelAction.page, cwd: input.cwd });
+  }
+
+  // 打开表单子视图（参数表单 / 建任务 / 阶段 @ 人）
+  if (panelAction.op === "form") {
+    return renderPoolPanel(root, { formKind: panelAction.kind, cwd: input.cwd });
+  }
+
+  // 草稿入池：把这张卡换成草稿卡（用户在上面选池与任务集再确认）
+  if (panelAction.op === "draft-open") {
+    const draft = readPoolDraft(input.cwd);
+    if (!draft) {
+      return renderPoolPanel(root, {
+        page: "tasks",
+        notice: {
+          level: "info",
+          content: "还没有需求草稿。先在会话里把需求聊成形，我存好草稿后再点「草稿入池」。",
+        },
+        cwd: input.cwd,
+      });
+    }
+    return buildDraftIntakeCard(draft, isDraftStale(draft), draft.createdAt);
+  }
+
   if (panelAction.op === "list") {
     // 不带 pool = 两个池一起看（跨池筛选）
     const tasks = readPoolTasks(root);
@@ -80,7 +140,7 @@ export async function handlePoolPanelAction(input: {
           content: formatPoolList(panelAction.pool, tasks.filter((t) => t.pool === panelAction.pool), root),
         }
       : { title: `全部任务（${tasks.length} 条）`, content: formatAllPoolList(tasks) };
-    return renderPoolPanel(root, { view, cwd: input.cwd });
+    return renderPoolPanel(root, { page: panelAction.page ?? "tasks", view, cwd: input.cwd });
   }
 
   if (panelAction.op === "collections") {
@@ -88,6 +148,7 @@ export async function handlePoolPanelAction(input: {
     const tasks = readPoolTasks(root);
     const count = readCollections(root).length;
     return renderPoolPanel(root, {
+      page: "collections",
       view: { title: `任务集（${count} 个）`, content: formatCollectionList(root, tasks) },
       cwd: input.cwd,
     });
@@ -95,7 +156,8 @@ export async function handlePoolPanelAction(input: {
 
   if (panelAction.op === "help") {
     return renderPoolPanel(root, {
-      view: { title: "全部命令", content: poolHelpText() },
+      page: "settings",
+      view: { title: "命令说明", content: poolHelpText() },
       cwd: input.cwd,
     });
   }
@@ -107,12 +169,12 @@ export async function handlePoolPanelAction(input: {
       ? {
           level: "success",
           content: created.created
-            ? `已建任务集「${panelAction.name.trim()}」（独立分组，可加任意池的任务）。归集用 /task-move <序号|任务ID> <任务集>`
+            ? `已建任务集「${panelAction.name.trim()}」（独立分组，可加任意池的任务）。归集点「移入任务集」`
             : `任务集「${panelAction.name.trim()}」已存在，不用重复建`,
         }
       : { level: "error", content: `建任务集失败：${created.error}` };
     debugLog("feishu.pool.panel_collection_new", { ok: created.ok, created: created.created });
-    return renderPoolPanel(root, { notice, cwd: input.cwd });
+    return renderPoolPanel(root, { page: "collections", notice, cwd: input.cwd });
   }
 
   if (panelAction.op === "push-card") {
@@ -120,7 +182,8 @@ export async function handlePoolPanelAction(input: {
     const card = buildPoolPushCard(readPoolTasks(root), openVersionNames(root));
     if (!card) {
       return renderPoolPanel(root, {
-        notice: { level: "info", content: "规划中没有可推进的任务，先在下面的表单里建一条。" },
+        page: "tasks",
+        notice: { level: "info", content: "规划中没有可推进的任务，先点「＋新建任务」建一条。" },
         cwd: input.cwd,
       });
     }
@@ -139,9 +202,9 @@ export async function handlePoolPanelAction(input: {
   const notice: PoolPanelNotice = created.ok
     ? {
         level: "success",
-        content: `已加入${panelAction.pool}${panelAction.collection ? `（任务集：${panelAction.collection}）` : ""}：${created.id}，状态：规划中。点「推进到版本」或用 /pool-push 推进。`,
+        content: `已加入${panelAction.pool}${panelAction.collection ? `（任务集：${panelAction.collection}）` : ""}：${created.id}，状态：规划中。点「推进到版本」把它推进到版本。`,
       }
     : { level: "error", content: `建任务失败：${created.error}` };
   debugLog("feishu.pool.panel_new", { ok: created.ok, id: created.id, collection: panelAction.collection });
-  return renderPoolPanel(root, { notice, cwd: input.cwd });
+  return renderPoolPanel(root, { page: "tasks", notice, cwd: input.cwd });
 }
