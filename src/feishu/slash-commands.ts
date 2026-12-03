@@ -66,32 +66,42 @@ export const FEISHU_SLASH_COMMANDS: SlashCommandSpec[] = [
   { command: "req-p2", zh: "P2 级进行中需求清单（仅私聊）", en: "P2 requirements in progress (DM only)" },
   { command: "req-p3", zh: "P3 级进行中需求清单（仅私聊）", en: "P3 requirements in progress (DM only)" },
   { command: "req-by", zh: "按提出人查进行中需求：/req-by <姓名>（仅私聊）", en: "Requirements by requester: /req-by <name> (DM only)" },
-  // --- 任务池（临时池 / 版本池，桥接直接读写 知识库/需求池；私聊与群里 @ 机器人都可用）---
-  { command: "pool", zh: "任务池按钮面板：新建 / 看池 / 推进 / 全部命令", en: "Task pool panel: create / list / promote" },
-  { command: "pool-undo", zh: "撤销推进：/pool-undo <序号|需求ID> 退回规划中", en: "Undo promotion: /pool-undo <ref>" },
-  { command: "pool-new", zh: "新建任务：/pool-new <描述> [临时池|版本池]", en: "New task: /pool-new <desc> [pool]" },
-  { command: "pool-edit", zh: "补充需求说明：/pool-edit <序号> <补充内容>（追加到 01-需求.md）", en: "Append requirement notes: /pool-edit <ref> <text>" },
-  { command: "pool-add", zh: "把对话里聊出来的需求草稿入池（选池选集后落库）", en: "Add the staged requirement draft into the pool" },
-  { command: "stage-owners", zh: "绑定某阶段固定 @ 人：/stage-owners 开发中 @张三（绑一次，之后自动 @）", en: "Bind people to a stage so transitions mention them automatically" },
-  { command: "pool-temp", zh: "临时池任务清单", en: "Temp-pool task list" },
-  { command: "pool-version", zh: "版本池任务清单", en: "Version-pool task list" },
-  { command: "pool-push", zh: "推进到版本：/pool-push <需求ID...> <版本号>", en: "Promote tasks: /pool-push <ids...> <version>" },
-  { command: "pool-move", zh: "任务换池：/pool-move <需求ID> <临时池|版本池>", en: "Move task between pools: /pool-move <id> <pool>" },
-  { command: "version-list", zh: "版本清单：各版本需求数与状态分布", en: "Version list with counts" },
-  { command: "pool-sync", zh: "从 feedback 机器人拉新问题入版本池", en: "Pull new feedback records into the version pool" },
-  { command: "version-new", zh: "新建版本：/version-new <版本号>，之后可往这个版本推进任务", en: "Create a release version: /version-new <version>" },
-  { command: "version-close", zh: "关闭版本：/version-close <版本号>，关掉后不能再往里推进", en: "Close a release version: /version-close <version>" },
-  {
-    command: "version-complete",
-    zh: "完成版本：/version-complete <版本号>，先校验版本内需求全部已发生产，再关闭并 @所有人 播报到运营群（空版本需加 --force）",
-    en: "Complete a release version: /version-complete <version> [--force]",
-  },
-  { command: "collection-rename", zh: "任务集改名：/collection-rename <旧集名> <新集名>", en: "Rename a collection: /collection-rename <old> <new>" },
-  { command: "collection-delete", zh: "删除任务集：/collection-delete <集名> [--force]，有任务时必须加 --force", en: "Delete a collection: /collection-delete <name> [--force]" },
-  { command: "collection-new", zh: "新建任务集：/collection-new <集名>，任务集是独立分组、不属于任何池", en: "Create a task collection" },
-  { command: "collection-list", zh: "列出任务集与各自任务数", en: "List task collections" },
-  { command: "task-move", zh: "把任务移到任意任务集：/task-move <任务ID> <任务集>（集不存在自动建，可跨池）", en: "Move a task into a collection" },
-  { command: "collection-move", zh: "把任务集下的任务整体换池：/collection-move <任务集> <临时池|版本池>（任务集本身不属于池）", en: "Move the tasks of a collection to another pool" },
+  // --- 任务池（临时池 / 版本池 / 任务集 / 版本 / 阶段 @ 人）---
+  // 2026-12-03 用户要求：任务池相关的斜杠命令只保留 /pool，其余 20 条全部并入
+  // /pool 面板（任务 / 版本 / 任务集 / 设置四页），不再在飞书斜杠面板里逐条展示。
+  // 文本派发不受影响：手打 /pool-new 这类旧命令仍然生效（用户明确要求），
+  // 派发逻辑在 messages.ts 的 parseBotCommand，与这里的注册表无关。
+  { command: "pool", zh: "任务池按钮面板（任务 / 版本 / 任务集 / 设置）", en: "Task pool panel: tasks / versions / collections / settings" },
+];
+
+/**
+ * 已并入 /pool 面板、需要从飞书平台清退的旧指令（2026-12-03）。
+ *
+ * 为什么必须有这张表：同步只做「缺的创建、描述变了的更新」，不会删除平台上已有的
+ * 指令；不主动 DELETE，用户敲 `/` 仍会看到一堆已下架的命令（客户端缓存约 3 分钟）。
+ * 只删这里显式列出的名字，不遍历删除未知指令 —— 别的系统或历史遗留不归桥接管。
+ */
+export const RETIRED_SLASH_COMMANDS: ReadonlyArray<string> = [
+  "pool-undo",
+  "pool-new",
+  "pool-edit",
+  "pool-add",
+  "pool-temp",
+  "pool-version",
+  "pool-push",
+  "pool-move",
+  "pool-sync",
+  "stage-owners",
+  "version-new",
+  "version-close",
+  "version-complete",
+  "version-list",
+  "collection-new",
+  "collection-list",
+  "collection-rename",
+  "collection-delete",
+  "collection-move",
+  "task-move",
 ];
 
 const API_PATH = "/open-apis/application/v7/app_slash_commands";
@@ -107,6 +117,10 @@ export type SyncSlashCommandsResult = {
   created: string[];
   updated: string[];
   skipped: string[];
+  /** 已从平台删除的旧指令（并入 /pool 面板后清退的） */
+  deleted: string[];
+  /** 删除失败的单条记录：不中断整轮同步，但要能从日志里看到 */
+  deleteFailed: Array<{ command: string; reason: string }>;
   /** ok=false 时的可读原因（权限不足 / 应用未发布 / 网络错误等） */
   reason?: string;
 };
@@ -191,7 +205,14 @@ export async function syncSlashCommands(
 ): Promise<SyncSlashCommandsResult> {
   const specs = options?.commands || FEISHU_SLASH_COMMANDS;
   const language: "zh" | "en" = config?.language === "en" ? "en" : "zh";
-  const result: SyncSlashCommandsResult = { ok: false, created: [], updated: [], skipped: [] };
+  const result: SyncSlashCommandsResult = {
+    ok: false,
+    created: [],
+    updated: [],
+    skipped: [],
+    deleted: [],
+    deleteFailed: [],
+  };
 
   if (!client || typeof client.request !== "function") {
     result.reason = "lark client unavailable";
@@ -202,6 +223,26 @@ export async function syncSlashCommands(
   try {
     const existing = await listExistingCommands(client);
     debugLog("feishu.slash.remote_list", { count: existing.size, commands: [...existing.keys()] });
+
+    // 先清退已并入 /pool 面板的旧指令：只删显式列出的名字，单条失败不中断整轮
+    for (const command of RETIRED_SLASH_COMMANDS) {
+      const current = existing.get(command);
+      if (!current?.commandId) continue;
+      try {
+        const res: ApiResponse = await client.request({
+          url: `${API_PATH}/${current.commandId}`,
+          method: "DELETE",
+        });
+        assertOk(res, `delete ${command}`);
+        existing.delete(command);
+        result.deleted.push(command);
+        debugLog("feishu.slash.deleted", { command, commandId: current.commandId });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        result.deleteFailed.push({ command, reason: message });
+        debugLog("feishu.slash.delete_failed", { command, error: message });
+      }
+    }
 
     for (const spec of specs) {
       const target = buildDescription(spec, language);
@@ -244,6 +285,8 @@ export async function syncSlashCommands(
       created: result.created,
       updated: result.updated,
       skipped: result.skipped,
+      deleted: result.deleted,
+      deleteFailed: result.deleteFailed,
     });
     return result;
   } catch (error) {
