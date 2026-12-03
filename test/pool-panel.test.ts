@@ -148,11 +148,18 @@ test("TC-POOL-30 面板任务页：四页导航 + 操作按钮，表单只作为
     "list",
     "list",
     "push-card",
+    // 行2：新建 / 改说明 / 撤销推进 / 换池
     "form",
     "form",
     "form",
     "form",
+    // 行3：移入集 / 移出集 / 改名 / 删除（2026-12-03 补齐单任务 CRUD）
     "form",
+    "form",
+    "form",
+    "form",
+    // 行4：最近删除 / 草稿入池 / 同步
+    "trash-list",
     "draft-open",
     "pool-sync",
   ]);
@@ -425,7 +432,9 @@ test("TC-POOL-40 面板回调就地刷新：建任务/看清单都返回面板�
   const taskRow = (panel.elements as any[]).find((el: any) => el.tag === "column_set");
   assert.ok(taskRow, "清单必须有任务行");
   assert.ok(String(taskRow.columns[0].elements[0].content).includes("面板建的任务"));
-  assert.equal(taskRow.columns[1].elements[0].behaviors[0].value.op, "push-one");
+  const rowButtons = taskRow.columns[1].elements as any[];
+  assert.equal(rowButtons[0].behaviors[0].value.op, "task-detail");
+  assert.equal(rowButtons[1].behaviors[0].value.op, "push-one");
   assert.ok(String(panel.header.title.content).includes("全部任务"));
 
   // 没有可推进任务时返回提示条，而不是发一句文本

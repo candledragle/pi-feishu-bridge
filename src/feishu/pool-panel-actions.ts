@@ -23,6 +23,13 @@ import {
 import { buildDraftIntakeCard, buildPoolPushCard, poolHelpText } from "./pool-cards.ts";
 import { isDraftStale, readPoolDraft } from "./pool-draft.ts";
 import {
+  buildCollectionDetailView,
+  buildDeleteConfirmView,
+  buildTaskDetailView,
+  buildTrashView,
+} from "./pool-task-views.ts";
+import { deletePoolTask, leaveTaskCollection, renamePoolTask, restorePoolTask } from "./pool-task-crud.ts";
+import {
   buildPoolPanelCard,
   type PoolPanelAction,
   type PoolPanelFormKind,
@@ -176,11 +183,16 @@ export async function handlePoolPanelAction(input: {
 
   if (panelAction.op === "collections") {
     // 看任务集：池里没任务时也能确认集建过没有（用户反馈「两个池子都看不到任务集」）
+    // 2026-12-03 补：每个集下面接一个「看集内任务」按钮（集是跨阶段分组，含已推进任务）
     const tasks = readPoolTasks(root);
-    const count = readCollections(root).length;
+    const names = readCollections(root).map((item) => item.name);
+    const items: PoolPanelViewItem[] = [{ kind: "text", content: formatCollectionList(root, tasks) }];
+    for (const name of names) {
+      items.push({ kind: "buttons", buttons: [{ label: `看「${name}」`, action: { op: "collection-detail", name } }] });
+    }
     return renderPoolPanel(root, {
       page: "collections",
-      view: { title: `任务集（${count} 个）`, content: formatCollectionList(root, tasks) },
+      view: { title: `任务集（${names.length} 个）`, content: "", items },
       cwd: input.cwd,
     });
   }
@@ -247,7 +259,113 @@ export async function handlePoolPanelAction(input: {
     return card as Record<string, unknown>;
   }
 
+  // ---------- 单任务 CRUD（2026-12-03 补齐）：详情 / 集内明细 / 改名 / 移出集 / 删除 / 回收站 ----------
+  if (panelAction.op === "task-detail") {
+    const built = buildTaskDetailView(root, input.cwd, panelAction.id);
+    if (!built.ok || !built.view) {
+      return renderPoolPanel(root, {
+        page: "tasks",
+        notice: { level: "error", content: built.error ?? "操作失败" },
+        cwd: input.cwd,
+      });
+    }
+    return renderPoolPanel(root, { page: "tasks", view: built.view, cwd: input.cwd });
+  }
+
+  if (panelAction.op === "collection-detail") {
+    const { view } = buildCollectionDetailView(root, panelAction.name);
+    return renderPoolPanel(root, { page: "collections", view, cwd: input.cwd });
+  }
+
+  // 两个「开表单」按钮：只是把面板换成表单子视图，具体执行在提交时
+  if (panelAction.op === "task-rename-form") {
+    return renderPoolPanel(root, { formKind: "task-rename", cwd: input.cwd });
+  }
+  if (panelAction.op === "task-leave-form") {
+    return renderPoolPanel(root, { formKind: "task-leave", cwd: input.cwd });
+  }
+
+  if (panelAction.op === "task-delete-pick") {
+    const built = buildDeleteConfirmView(root, input.cwd, panelAction.id);
+    if (!built.ok || !built.view) {
+      return renderPoolPanel(root, {
+        page: "tasks",
+        notice: { level: "error", content: built.error ?? "操作失败" },
+        cwd: input.cwd,
+      });
+    }
+    return renderPoolPanel(root, { page: "tasks", view: built.view, cwd: input.cwd });
+  }
+
+  if (panelAction.op === "task-rename-submit") {
+    const renamed = renamePoolTask(root, panelAction.id, panelAction.name, new Date());
+    return renderTaskListPanel(root, {
+      cwd: input.cwd,
+      notice: renamed.ok
+        ? { level: "success", content: `已改名：${renamed.oldName} → ${renamed.newName}` }
+        : { level: "error", content: `改名失败：${renamed.error ?? "未知原因"}` },
+    });
+  }
+
+  if (panelAction.op === "task-leave-submit") {
+    const left = leaveTaskCollection(root, panelAction.id, new Date());
+    return renderTaskListPanel(root, {
+      cwd: input.cwd,
+      notice: left.ok
+        ? { level: "success", content: `任务 ${panelAction.id} 已移出任务集「${left.previous}」，现在是未归集。` }
+        : { level: "error", content: `移出失败：${left.error ?? "未知原因"}` },
+    });
+  }
+
+  // 表单里的「下一步」：只换出确认视图，不删
+  if (panelAction.op === "task-delete-submit") {
+    const built = buildDeleteConfirmView(root, input.cwd, panelAction.id);
+    if (!built.ok || !built.view) {
+      return renderTaskListPanel(root, {
+        cwd: input.cwd,
+        notice: { level: "error", content: built.error ?? "操作失败" },
+      });
+    }
+    return renderPoolPanel(root, { page: "tasks", view: built.view, cwd: input.cwd });
+  }
+
+  if (panelAction.op === "task-delete-confirm") {
+    const deleted = deletePoolTask({
+      poolRoot: root,
+      cwd: input.cwd,
+      id: panelAction.id,
+      operatorName: await resolveUserName(action.operatorOpenId ?? "", loadConfig()),
+      now: new Date(),
+    });
+    return renderTaskListPanel(root, {
+      cwd: input.cwd,
+      notice: deleted.ok
+        ? {
+            level: "success",
+            content: `已删除 ${panelAction.id}（移进回收站，可在「最近删除」里恢复）`,
+          }
+        : { level: "error", content: `删除失败：${deleted.error ?? "未知原因"}` },
+    });
+  }
+
+  if (panelAction.op === "trash-list") {
+    const { view } = buildTrashView(input.cwd);
+    return renderPoolPanel(root, { page: "tasks", view, cwd: input.cwd });
+  }
+
+  if (panelAction.op === "task-restore") {
+    const restored = restorePoolTask(input.cwd, panelAction.trashId, new Date());
+    return renderTaskListPanel(root, {
+      cwd: input.cwd,
+      notice: restored.ok
+        ? { level: "success", content: `已恢复任务 ${restored.id}，回到规划中池子` }
+        : { level: "error", content: `恢复失败：${restored.error ?? "未知原因"}` },
+    });
+  }
+
   // op === "new"：直接建一条规划中任务（任务集可选，空串 = 不归集）
+  // 注意：这里必须显式判 op，不能当兜底 —— 之前写成兜底，任何未处理的新 op 都会建出一条空任务
+  if (panelAction.op !== "new") return undefined;
   const created = createPlannedTask(root, {
     desc: panelAction.desc,
     pool: panelAction.pool,

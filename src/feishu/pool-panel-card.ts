@@ -51,6 +51,7 @@ export function isPoolPanelPage(value: unknown): value is PoolPanelPage {
 export function isPoolPanelFormKind(value: unknown): value is PoolPanelFormKind {
   if (typeof value !== "string") return false;
   if (value === "new-task" || value === "stage-owners" || value === "stage-owners-clear") return true;
+  if (value === "task-rename" || value === "task-leave" || value === "task-delete") return true;
   return isArgFormKind(value);
 }
 
@@ -173,6 +174,47 @@ export function parsePoolPanelActionValue(
   }
   if (op === "push-card") return { op: "push-card" };
   if (op === "help") return { op: "help" };
+
+  // 单任务 CRUD（2026-12-03）：只收带 id/name/trashId 的明确值，空串一律不认，
+  // 避免「点了一个空按钮」换出一张空详情或误删。
+  const strOf = (input: unknown): string => (typeof input === "string" ? input.trim() : "");
+  if (op === "task-detail") {
+    const id = strOf(raw.id);
+    return id ? { op: "task-detail", id } : undefined;
+  }
+  if (op === "collection-detail") {
+    const name = strOf(raw.name);
+    return name ? { op: "collection-detail", name } : undefined;
+  }
+  if (op === "task-rename-form") return { op: "task-rename-form" };
+  if (op === "task-leave-form") return { op: "task-leave-form" };
+  if (op === "task-delete-pick") {
+    const id = strOf(raw.id);
+    return id ? { op: "task-delete-pick", id } : undefined;
+  }
+  if (op === "task-delete-confirm") {
+    const id = strOf(raw.id);
+    return id ? { op: "task-delete-confirm", id } : undefined;
+  }
+  if (op === "trash-list") return { op: "trash-list" };
+  if (op === "task-restore") {
+    const trashId = strOf(raw.trashId);
+    return trashId ? { op: "task-restore", trashId } : undefined;
+  }
+  // 三个 CRUD 表单的提交：任务值在 formValue.task，新名字在 formValue.new_name
+  if (op === "task-rename-submit") {
+    const id = strOf(form.task);
+    const name = strOf(form.new_name);
+    return id && name ? { op: "task-rename-submit", id, name } : undefined;
+  }
+  if (op === "task-leave-submit") {
+    const id = strOf(form.task);
+    return id ? { op: "task-leave-submit", id } : undefined;
+  }
+  if (op === "task-delete-submit") {
+    const id = strOf(form.task);
+    return id ? { op: "task-delete-submit", id } : undefined;
+  }
   return undefined;
 }
 

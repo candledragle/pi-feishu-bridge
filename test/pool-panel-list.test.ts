@@ -47,11 +47,18 @@ function panelOf(card: any): any {
   return panel;
 }
 
-/** 取面板里的任务行（结构：column_set → [文本列, 按钮列]） */
+/** 取面板里的任务行（结构：column_set → [文本列, 按钮列：详情 + 推进]） */
 function taskRowsOf(panel: any): any[] {
   return (panel.elements as any[]).filter(
-    (el: any) => el.tag === "column_set" && el.columns?.[1]?.elements?.[0]?.behaviors?.[0]?.value?.op === "push-one",
+    (el: any) =>
+      el.tag === "column_set" &&
+      (el.columns?.[1]?.elements ?? []).some((btn: any) => btn?.behaviors?.[0]?.value?.op === "push-one"),
   );
+}
+
+/** 任务行右侧某个 op 的按钮（2026-12-03 起一行两个：详情 + 推进） */
+function rowButton(row: any, op: string): any {
+  return (row.columns[1].elements as any[]).find((btn: any) => btn?.behaviors?.[0]?.value?.op === op);
 }
 
 /** root 是 `<base>/知识库/需求池`，卡片回调只认工作区根，所以 cwd 取它上两级 */
@@ -78,14 +85,23 @@ test("TC-POOL-97 清单每行带「推进到版本」按钮，回调只认合法
   const rows = taskRowsOf(panel);
   assert.equal(rows.length, 2, "每条任务一行按钮");
   for (const row of rows) {
-    const button = row.columns[1].elements[0];
-    assert.equal(button.text.content, "推进到版本");
+    // 2026-12-03 补：每行两个按钮，详情在前、推进在后
+    const buttons = row.columns[1].elements as any[];
+    assert.equal(buttons.length, 2, "任务行要有「详情」和「推进」两个按钮");
+    assert.equal(buttons[0].text.content, "详情");
+    assert.equal(buttons[0].behaviors[0].value.op, "task-detail");
+    assert.equal(buttons[1].text.content, "推进");
+    assert.equal(buttons[1].behaviors[0].value.op, "push-one");
     assert.ok(String(row.columns[0].elements[0].content).match(/^\d+\. R-/), "行首是序号 + 需求ID");
   }
-  // 行上的按钮带任务ID，且ID 必须真存在于规划中
+  // 行上的按钮带任务ID，且ID 必须真存在于规划中（两个按钮带的是同一个 id）
   const ids = readPoolTasks(root).map((t) => t.id);
   assert.deepEqual(
-    rows.map((row) => row.columns[1].elements[0].behaviors[0].value.id).sort(),
+    rows.map((row) => rowButton(row, "push-one").behaviors[0].value.id).sort(),
+    [...ids].sort(),
+  );
+  assert.deepEqual(
+    rows.map((row) => rowButton(row, "task-detail").behaviors[0].value.id).sort(),
     [...ids].sort(),
   );
 
@@ -152,7 +168,7 @@ test("TC-POOL-99 任务清单分页：每页 15 条、序号仍按全量清单�
   assert.equal(rows2.length, total - LIST_PAGE_SIZE);
   const all = readPoolTasks(root);
   for (const row of rows2) {
-    const id = row.columns[1].elements[0].behaviors[0].value.id;
+    const id = rowButton(row, "push-one").behaviors[0].value.id;
     const expected = `${all.findIndex((t) => t.id === id) + 1}.`;
     assert.ok(String(row.columns[0].elements[0].content).startsWith(expected), "序号取全量清单位置");
   }

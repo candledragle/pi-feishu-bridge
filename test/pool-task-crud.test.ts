@@ -1,0 +1,330 @@
+/**
+ * 单任务 CRUD（改名 / 移出任务集 / 删除 / 恢复）与详情类视图的单测。
+ *
+ * 2026-12-03 用户要求「任务和任务集增删改查功能有哪些欠缺的，补上，集成到面板」，
+ * 这一组用例覆盖补齐的那几项，重点在**回滚与拒绝路径**：
+ * 改名只动 manifest 与标题、删除只允许规划中、恢复在原路径被占用时必须拒绝。
+ * 只读写临时目录，不联网、不连库。
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createPlannedTask, readPoolTasks } from "../src/feishu/requirement-pool.ts";
+import {
+  deletePoolTask,
+  leaveTaskCollection,
+  readTaskDetail,
+  readTaskTrash,
+  renamePoolTask,
+  restorePoolTask,
+} from "../src/feishu/pool-task-crud.ts";
+import { buildDeleteConfirmView, buildCollectionDetailView, buildTaskDetailView, buildTrashView } from "../src/feishu/pool-task-views.ts";
+import { buildTaskForm } from "../src/feishu/pool-task-forms.ts";
+import { ensureCollection } from "../src/feishu/collections.ts";
+import { parsePoolPanelActionValue } from "../src/feishu/pool-panel-card.ts";
+
+const roots: string[] = [];
+
+/** 建临时工作区：<base>/知识库/需求池 各阶段目录齐全，返回 {base, root} */
+function makeWorkspace(): { base: string; root: string } {
+  const base = mkdtempSync(join(tmpdir(), "pi-task-crud-"));
+  roots.push(base);
+  const root = join(base, "知识库", "需求池");
+  for (const stage of ["规划中", "分析中", "开发中", "测试中", "待发布"]) {
+    mkdirSync(join(root, stage), { recursive: true });
+  }
+  return { base, root };
+}
+
+function addTask(root: string, desc: string, collection = ""): string {
+  const created = createPlannedTask(root, {
+    desc,
+    pool: "临时池",
+    collection,
+    requester: "ou_x",
+    requesterName: "测试",
+    now: new Date("2026-12-03T02:00:00.000Z"),
+  });
+  assert.ok(created.ok, created.error);
+  return created.id!;
+}
+
+/** 手工造一条「已推进」的任务目录（不需要跑完整推进流程） */
+function addPromotedTask(root: string, id: string, stage: string, extra: Record<string, unknown> = {}): string {
+  const dir = join(root, stage, id);
+  mkdirSync(dir, { recursive: true });
+  const manifest = {
+    id,
+    name: "已推进任务",
+    stage,
+    pool: "版本池",
+    collection: "",
+    version: "1.0.0",
+    created_at: "2026-12-01T00:00:00.000Z",
+    ...extra,
+  };
+  writeFileSync(join(dir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+  return dir;
+}
+
+test.after(() => {
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true });
+});
+
+test("TC-POOL-118 改名：manifest 与 01-需求.md 标题同步，需求ID 与目录不动", () => {
+  const { root } = makeWorkspace();
+  const id = addTask(root, "旧名字任务");
+  const renamed = renamePoolTask(root, id, "  新名字  任务 ", new Date("2026-12-03T03:00:00.000Z"));
+  assert.equal(renamed.ok, true);
+  assert.equal(renamed.oldName, "旧名字任务");
+  assert.equal(renamed.newName, "新名字 任务", "中间空白压成一个");
+
+  const dir = join(root, "规划中", id);
+  const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+  assert.equal(manifest.name, "新名字 任务");
+  assert.equal(manifest.updated_at, "2026-12-03T03:00:00.000Z");
+  assert.equal(readPoolTasks(root)[0].name, "新名字 任务", "清单读的是 manifest 里的名字");
+  const need = readFileSync(join(dir, "01-需求.md"), "utf8").split("\n");
+  assert.equal(need[0], "# 新名字 任务", "文档首行标题一起改");
+  assert.ok(need.join("\n").includes("旧名字任务"), "正文里的原始描述不动");
+  assert.equal(existsSync(dir), true, "目录名（含需求ID）不动");
+
+  // 拒绝路径：空名 / 超长 / 不存在
+  assert.equal(renamePoolTask(root, id, "   ", new Date()).ok, false);
+  assert.equal(renamePoolTask(root, id, "长".repeat(41), new Date()).ok, false);
+  assert.equal(renamePoolTask(root, "R-20260101-不存在", "x", new Date()).ok, false);
+});
+
+test("TC-POOL-119 移出任务集：collection 置空，未归集时明确报错", () => {
+  const { root } = makeWorkspace();
+  assert.equal(ensureCollection(root, "回归集", new Date()).ok, true);
+  const id = addTask(root, "归集任务", "回归集");
+  assert.equal(readPoolTasks(root)[0].collection, "回归集");
+
+  const left = leaveTaskCollection(root, id, new Date("2026-12-03T04:00:00.000Z"));
+  assert.equal(left.ok, true);
+  assert.equal(left.previous, "回归集");
+  assert.equal(readPoolTasks(root)[0].collection, "", "manifest.collection 置空");
+  // 任务集本身不删
+  assert.equal(existsSync(join(root, "任务集.json")), true);
+
+  // 再点一次：本来就没归集，要明确说，而不是静默成功
+  const again = leaveTaskCollection(root, id, new Date());
+  assert.equal(again.ok, false);
+  assert.match(String(again.error), /本来就没归集/);
+});
+
+test("TC-POOL-120 删除：规划中任务整份移进回收站并记账，已推进任务拒删", () => {
+  const { base, root } = makeWorkspace();
+  const id = addTask(root, "要删的任务");
+  const dir = join(root, "规划中", id);
+
+  const deleted = deletePoolTask({ poolRoot: root, cwd: base, id, operatorName: "黄智样", now: new Date("2026-12-03T05:00:00.000Z") });
+  assert.equal(deleted.ok, true);
+  assert.equal(existsSync(dir), false, "原目录要消失");
+  assert.equal(existsSync(deleted.entry!.toDir), true, "回收站里要有整份目录");
+  assert.equal(existsSync(join(deleted.entry!.toDir, "manifest.json")), true);
+  assert.equal(readPoolTasks(root).length, 0, "清单里不再出现");
+
+  const entries = readTaskTrash(base);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].id, id);
+  assert.equal(entries[0].deletedBy, "黄智样");
+  assert.equal(entries[0].fromDir, dir);
+
+  // 已推进任务：即使存在也不允许删，错误信息要指路「撤销推进」
+  const promoted = addPromotedTask(root, "R-20261201-已推进", "开发中");
+  const refused = deletePoolTask({ poolRoot: root, cwd: base, id: "R-20261201-已推进", now: new Date() });
+  assert.equal(refused.ok, false);
+  assert.match(String(refused.error), /撤销推进/);
+  assert.equal(existsSync(promoted), true);
+  assert.equal(readTaskTrash(base).length, 1, "被拒的删除不能记账");
+});
+
+test("TC-POOL-121 恢复：原路放回并从索引里移除；原路径被占用时拒绝", () => {
+  const { base, root } = makeWorkspace();
+  const id = addTask(root, "删了又想要");
+  const dir = join(root, "规划中", id);
+  const deleted = deletePoolTask({ poolRoot: root, cwd: base, id, now: new Date("2026-12-03T06:00:00.000Z") });
+  assert.equal(deleted.ok, true);
+  const trashId = deleted.entry!.trashId;
+
+  const restored = restorePoolTask(base, trashId, new Date("2026-12-03T07:00:00.000Z"));
+  assert.equal(restored.ok, true);
+  assert.equal(restored.id, id);
+  assert.equal(existsSync(dir), true, "回到原路径");
+  assert.equal(readTaskTrash(base).length, 0, "索引里移除这一条");
+  assert.equal(readPoolTasks(root).length, 1, "又能被清单读到");
+
+  // 原路径已存在：拒绝，且不动两边的目录
+  const second = addTask(root, "第二次删");
+  const secondDir = join(root, "规划中", second);
+  const deleted2 = deletePoolTask({ poolRoot: root, cwd: base, id: second, now: new Date("2026-12-03T08:00:00.000Z") });
+  assert.equal(deleted2.ok, true);
+  mkdirSync(secondDir, { recursive: true });
+  const blocked = restorePoolTask(base, deleted2.entry!.trashId, new Date());
+  assert.equal(blocked.ok, false);
+  assert.match(String(blocked.error), /原路径已存在/);
+  assert.equal(existsSync(deleted2.entry!.toDir), true, "回收站里的目录不能被吃掉");
+  assert.equal(readTaskTrash(base).length, 1);
+
+  // 不存在的 trashId
+  assert.equal(restorePoolTask(base, "20260101-000000-没这回事", new Date()).ok, false);
+});
+
+test("TC-POOL-122 详情视图：正文含关键字段，规划中给四个操作按钮，已推进只读", () => {
+  const { base, root } = makeWorkspace();
+  const id = addTask(root, "看详情的任务");
+  // 优先级来自 Pi 侧写入，面板只读展示
+  const manifestFile = join(root, "规划中", id, "manifest.json");
+  const manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
+  manifest.priority = "P1";
+  writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
+
+  const built = buildTaskDetailView(root, base, id);
+  assert.equal(built.ok, true);
+  const body = built.view!.content;
+  for (const expect of [id, "看详情的任务", "临时池", "规划中", "P1", "01-需求.md"]) {
+    assert.ok(body.includes(expect), `详情里缺少「${expect}」：${body}`);
+  }
+  const buttons = (built.view!.items as any[]).find((item) => item.kind === "buttons").buttons;
+  assert.deepEqual(
+    buttons.map((btn: any) => btn.action.op),
+    ["task-rename-form", "task-leave-form", "task-delete-pick", "push-one"],
+  );
+
+  // 已推进：不给改名/删除，只留一句说明
+  addPromotedTask(root, "R-20261201-读详情", "测试中");
+  const promoted = buildTaskDetailView(root, base, "R-20261201-读详情");
+  assert.equal(promoted.ok, true);
+  assert.equal(promoted.view!.items!.some((item) => item.kind === "buttons"), false);
+  assert.ok(JSON.stringify(promoted.view!.items).includes("撤销推进"));
+
+  // 找不到
+  const missing = buildTaskDetailView(root, base, "R-20260101-不存在");
+  assert.equal(missing.ok, false);
+  assert.match(String(missing.error), /回收站/);
+});
+
+test("TC-POOL-123 集内明细：跨阶段列出，行内只有「详情」按钮", () => {
+  const { root } = makeWorkspace();
+  assert.equal(ensureCollection(root, "跨阶段集", new Date()).ok, true);
+  addTask(root, "规划中的集内任务", "跨阶段集");
+  addPromotedTask(root, "R-20261201-已推进集内", "测试中", { collection: "跨阶段集" });
+
+  const { view } = buildCollectionDetailView(root, "跨阶段集");
+  const items = view.items as any[];
+  const taskRows = items.filter((item) => item.kind === "task");
+  assert.equal(taskRows.length, 2, "规划中与已推进都要列出来");
+  assert.ok(taskRows.every((item) => item.showPush === false), "已推进的任务不能从面板推进");
+  assert.ok(String(view.title).includes("2 条"));
+  // 渲染后每行只有一个按钮（详情）
+  const row = taskRows[0];
+  assert.equal(row.showPush, false);
+
+  const empty = buildCollectionDetailView(root, "没这个集");
+  assert.ok(String(empty.view.content).includes("没有任务"));
+});
+
+test("TC-POOL-124 回收站视图：空时给提示，有条目时每条一个恢复按钮", () => {
+  const { base, root } = makeWorkspace();
+  const empty = buildTrashView(base);
+  assert.ok(String(empty.view.content).includes("空的"));
+
+  const id = addTask(root, "回收站里的任务");
+  assert.equal(deletePoolTask({ poolRoot: root, cwd: base, id, operatorName: "测试", now: new Date("2026-12-03T09:00:00.000Z") }).ok, true);
+  const { view } = buildTrashView(base);
+  const items = view.items as any[];
+  assert.ok(JSON.stringify(items).includes(id));
+  const restoreButtons = items.filter((item) => item.kind === "buttons").flatMap((item) => item.buttons);
+  assert.equal(restoreButtons.length, 1);
+  assert.deepEqual(restoreButtons[0].action, { op: "task-restore", trashId: readTaskTrash(base)[0].trashId });
+});
+
+test("TC-POOL-125 三张表单：任务值用需求ID，改名多一个输入框，空池不出表单", () => {
+  const { root } = makeWorkspace();
+  assert.equal(buildTaskForm("task-rename", [], {}), undefined, "没有任务时不渲染空下拉");
+  assert.equal(ensureCollection(root, "有集", new Date()).ok, true);
+  const id = addTask(root, "表单里的任务", "有集");
+
+  const planning = readPoolTasks(root);
+  const rename = buildTaskForm("task-rename", planning, { panel: true, cwd: "/w" });
+  assert.ok(rename);
+  const select = rename!.elements[0] as any;
+  assert.equal(select.options[0].value, id, "下拉值必须是需求ID，不是序号");
+  const input = rename!.elements.find((el: any) => el.tag === "input") as any;
+  assert.equal(input.name, "new_name");
+  assert.equal(input.max_length, 40);
+  const submit = rename!.elements.at(-1) as any;
+  assert.equal(submit.value.op, "task-rename-submit");
+  assert.equal(submit.value.panel, true);
+  assert.equal(submit.value.cwd, "/w");
+
+  // 移出集：只列已归集的任务
+  const leave = buildTaskForm("task-leave", planning, { panel: true });
+  assert.ok(leave);
+  assert.equal((leave!.elements[0] as any).options.length, 1);
+  const uncollected = buildTaskForm("task-leave", planning.map((t) => ({ ...t, collection: "" })), {});
+  assert.equal(uncollected, undefined, "全部未归集时不给空表单");
+
+  // 删除：提交按钮叫「下一步」，不直接删
+  const del = buildTaskForm("task-delete", planning, { panel: true });
+  const delSubmit = del!.elements.at(-1) as any;
+  assert.equal(delSubmit.text.content, "下一步");
+  assert.equal(delSubmit.value.op, "task-delete-submit");
+});
+
+test("TC-POOL-126 面板回调解析：新 op 认合法值、拒空值", () => {
+  assert.deepEqual(parsePoolPanelActionValue({ op: "task-detail", id: " R-1 " }), { op: "task-detail", id: "R-1" });
+  assert.equal(parsePoolPanelActionValue({ op: "task-detail", id: "  " }), undefined);
+  assert.deepEqual(parsePoolPanelActionValue({ op: "collection-detail", name: "集A" }), { op: "collection-detail", name: "集A" });
+  assert.equal(parsePoolPanelActionValue({ op: "collection-detail" }), undefined);
+  assert.deepEqual(parsePoolPanelActionValue({ op: "task-delete-pick", id: "R-1" }), { op: "task-delete-pick", id: "R-1" });
+  assert.deepEqual(parsePoolPanelActionValue({ op: "task-delete-confirm", id: "R-1" }), { op: "task-delete-confirm", id: "R-1" });
+  assert.deepEqual(parsePoolPanelActionValue({ op: "trash-list" }), { op: "trash-list" });
+  assert.deepEqual(parsePoolPanelActionValue({ op: "task-restore", trashId: "20261203-090000-R-1" }), {
+    op: "task-restore",
+    trashId: "20261203-090000-R-1",
+  });
+  assert.equal(parsePoolPanelActionValue({ op: "task-restore" }), undefined);
+  assert.deepEqual(parsePoolPanelActionValue({ op: "task-rename-form" }), { op: "task-rename-form" });
+  assert.deepEqual(parsePoolPanelActionValue({ op: "task-leave-form" }), { op: "task-leave-form" });
+  // 表单提交：任务在 formValue.task，新名字在 formValue.new_name
+  assert.deepEqual(parsePoolPanelActionValue({ op: "task-rename-submit" }, { task: "R-1", new_name: "新名" }), {
+    op: "task-rename-submit",
+    id: "R-1",
+    name: "新名",
+  });
+  assert.equal(parsePoolPanelActionValue({ op: "task-rename-submit" }, { task: "R-1" }), undefined, "缺新名字不认");
+  assert.deepEqual(parsePoolPanelActionValue({ op: "task-leave-submit" }, { task: "R-1" }), { op: "task-leave-submit", id: "R-1" });
+  assert.deepEqual(parsePoolPanelActionValue({ op: "task-delete-submit" }, { task: "R-1" }), { op: "task-delete-submit", id: "R-1" });
+  // 未知 op 一律不认
+  assert.equal(parsePoolPanelActionValue({ op: "task-nuke", id: "R-1" }), undefined);
+});
+
+test("TC-POOL-127 删除确认视图：摊开池/集/目录，确认按钮带 id，已推进拒出确认页", () => {
+  const { base, root } = makeWorkspace();
+  assert.equal(ensureCollection(root, "确认集", new Date()).ok, true);
+  const id = addTask(root, "确认删除的任务", "确认集");
+  const built = buildDeleteConfirmView(root, base, id);
+  assert.equal(built.ok, true);
+  const body = built.view!.content;
+  for (const expect of [id, "确认集", "trash/pool"]) assert.ok(body.includes(expect), `确认页缺少「${expect}」：${body}`);
+  const buttons = (built.view!.items as any[]).find((item) => item.kind === "buttons").buttons;
+  assert.deepEqual(buttons[0].action, { op: "task-delete-confirm", id });
+  assert.deepEqual(buttons[1].action, { op: "page", page: "tasks" }, "取消要能回到任务页");
+
+  addPromotedTask(root, "R-20261201-不能删", "待发布");
+  const refused = buildDeleteConfirmView(root, base, "R-20261201-不能删");
+  assert.equal(refused.ok, false);
+  assert.match(String(refused.error), /不能删除/);
+
+  // 详情里的未归集/未定级兜底文案
+  const plain = addTask(root, "没优先级");
+  const detail = readTaskDetail(root, plain);
+  assert.equal(detail.ok, true);
+  assert.equal(detail.detail!.priority, "未定级");
+  assert.equal(detail.detail!.collection, "未归集");
+});

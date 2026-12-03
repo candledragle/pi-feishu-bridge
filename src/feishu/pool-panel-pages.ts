@@ -7,6 +7,7 @@
  * 所以「点按钮 → 只显示这一个表单 → 提交」是唯一不会踩坑的布局。
  */
 import { buildArgFormElements, type ArgFormData } from "./arg-forms.ts";
+import { buildTaskForm } from "./pool-task-forms.ts";
 import { buttonRow, panelButton } from "./pool-panel-ui.ts";
 import {
   MAX_CARD_COLLECTIONS,
@@ -40,6 +41,12 @@ function tasksRows(): Array<Record<string, unknown>> {
     ]),
     buttonRow([
       panelButton("移入任务集", { op: "form", kind: "task-move" }),
+      panelButton("移出任务集", { op: "form", kind: "task-leave" }),
+      panelButton("任务改名", { op: "form", kind: "task-rename" }),
+      panelButton("删除任务", { op: "form", kind: "task-delete" }),
+    ]),
+    buttonRow([
+      panelButton("最近删除", { op: "trash-list" }),
       panelButton("草稿入池", { op: "draft-open" }),
       panelButton("同步需求池", { op: "pool-sync" }),
     ]),
@@ -287,6 +294,24 @@ export function formElements(
     return [
       { tag: "markdown", content: "**解绑阶段固定 @ 人**\n选一个阶段，确认后这个阶段不再自动 @ 人。" },
       stageOwnersClearForm(),
+    ];
+  }
+  if (form.kind === "task-rename" || form.kind === "task-leave" || form.kind === "task-delete") {
+    const planning = form.data?.planning ?? [];
+    const built = buildTaskForm(form.kind, planning, {
+      panel: true,
+      ...(options.cwd ? { cwd: options.cwd } : {}),
+    });
+    if (!built) {
+      const empty =
+        form.kind === "task-leave"
+          ? "现在没有「已归集」的规划中任务，不用移出。"
+          : "规划中的池子里没有可操作的任务，先在「任务」页建一个。";
+      return [{ tag: "markdown", content: empty }];
+    }
+    return [
+      { tag: "markdown", content: `**${built.title}**\n${built.hint}` },
+      { tag: "form", name: "pool_task_form", elements: built.elements },
     ];
   }
   const built = buildArgFormElements(form.kind, form.data ?? { planning: [], promoted: [], collections: [], versions: [] }, {

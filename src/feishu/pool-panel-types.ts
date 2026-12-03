@@ -62,7 +62,15 @@ export const POOL_PANEL_PAGES: ReadonlyArray<{ page: PoolPanelPage; label: strin
  * - `stage-owners`：阶段固定 @ 人（阶段下拉 + 人员选择器；2026-12-03 用户要求「姓名要下拉」）
  * - 其余是参数表单（与斜杠命令一一对应）
  */
-export type PoolPanelFormKind = ArgFormKind | "new-task" | "stage-owners" | "stage-owners-clear";
+export type PoolPanelFormKind =
+  | ArgFormKind
+  | "new-task"
+  | "stage-owners"
+  | "stage-owners-clear"
+  /** 单任务级 CRUD 表单（2026-12-03 补齐增删改查）：改名 / 移出任务集 / 删除 */
+  | "task-rename"
+  | "task-leave"
+  | "task-delete";
 
 /** 面板上的按钮动作 */
 export type PoolPanelAction =
@@ -83,7 +91,27 @@ export type PoolPanelAction =
   | { op: "collection-new"; name: string }
   | { op: "new"; pool: "临时池" | "版本池"; desc: string; /** 空串 = 不归集 */ collection: string }
   /** 打开草稿入池卡（有草稿时把这张卡换成就地填池选集的卡） */
-  | { op: "draft-open" };
+  | { op: "draft-open" }
+  /** 单任务详情：清单每行「详情」按钮，就地换出详情视图 */
+  | { op: "task-detail"; id: string }
+  /** 集内任务明细：任务集页每个集一个入口（跨阶段，含已推进任务） */
+  | { op: "collection-detail"; name: string }
+  /** 改名表单：进表单由用户选任务，不在 op 里带 id（省一次下拉预填的复杂度） */
+  | { op: "task-rename-form" }
+  /** 移出任务集表单：collection 置空，任务集本身不动 */
+  | { op: "task-leave-form" }
+  /** 删除二次确认：先摊开要删的内容，再给「确认删除」 */
+  | { op: "task-delete-pick"; id: string }
+  /** 确认删除：整份目录移进回收站 */
+  | { op: "task-delete-confirm"; id: string }
+  /** 最近删除列表 */
+  | { op: "trash-list" }
+  /** 从回收站恢复 */
+  | { op: "task-restore"; trashId: string }
+  /** 三个 CRUD 表单的提交（字段在 formValue 里：task / new_name） */
+  | { op: "task-rename-submit"; id: string; name: string }
+  | { op: "task-leave-submit"; id: string }
+  | { op: "task-delete-submit"; id: string };
 
 /**
  * 结果区里的一块内容：
@@ -96,7 +124,8 @@ export type PoolPanelAction =
  */
 export type PoolPanelViewItem =
   | { kind: "text"; content: string }
-  | { kind: "task"; id: string; text: string; buttonLabel?: string }
+  /** showPush=false 时只留「详情」按钮：已推进的任务不能从面板推进，避免点了报错 */
+  | { kind: "task"; id: string; text: string; buttonLabel?: string; showPush?: boolean }
   | { kind: "buttons"; buttons: Array<{ label: string; action: Record<string, unknown> }> };
 
 /**

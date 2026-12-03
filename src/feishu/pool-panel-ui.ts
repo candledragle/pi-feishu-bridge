@@ -61,10 +61,13 @@ function markdownItem(content: string): Record<string, unknown> {
 }
 
 /**
- * 一行任务：左边文字、右边一个「推进到版本」小按钮。
+ * 一行任务：左边文字，右边「详情」+「推进」两个小按钮。
  * 用 column_set 而不是 action 容器：2.0 已不支持 action，按钮必须直接放在列里。
+ * showPush=false（已推进任务）时只留「详情」，避免点了推进报错。
  */
 function taskItemRow(item: Extract<PoolPanelViewItem, { kind: "task" }>): Record<string, unknown> {
+  const buttons = [panelButton("详情", { op: "task-detail", id: item.id })];
+  if (item.showPush !== false) buttons.push(panelButton(item.buttonLabel ?? "推进", { op: "push-one", id: item.id }));
   return {
     tag: "column_set",
     flex_mode: "none",
@@ -81,7 +84,7 @@ function taskItemRow(item: Extract<PoolPanelViewItem, { kind: "task" }>): Record
         tag: "column",
         width: "auto",
         vertical_align: "center",
-        elements: [panelButton(item.buttonLabel ?? "推进到版本", { op: "push-one", id: item.id })],
+        elements: buttons,
       },
     ],
   };

@@ -1,0 +1,140 @@
+/**
+ * 面板里的「详情类」视图：单任务详情、集内任务明细、回收站、删除确认。
+ *
+ * 为什么与 pool-task-crud.ts 分开：这里是**纯展示组装**（不落盘、不改数据），
+ * 那边是**会改磁盘的动作**。分开后删除/改名/恢复的测试只需要造目录，
+ * 视图测试只需要造数据对象，两边互不牵连。
+ */
+import { relative } from "node:path";
+import { allStageTasks, PLANNING_STAGE_DIR } from "./requirement-pool.ts";
+import { readTaskDetail, readTaskTrash } from "./pool-task-crud.ts";
+import type { PoolPanelView, PoolPanelViewItem } from "./pool-panel-types.ts";
+
+/** 详情正文里最多列几个文件，再多就折成一句提示（卡片有体积上限） */
+const MAX_DETAIL_FILES = 12;
+
+/** 路径转成「相对工作区」的短形式，便于在卡片里读 */
+function shortPath(cwd: string, path: string): string {
+  const rel = relative(cwd, path);
+  if (!rel || rel.startsWith("..")) return path;
+  return rel;
+}
+
+function kindLabel(stage: string): string {
+  return stage === PLANNING_STAGE_DIR ? "规划中" : stage;
+}
+
+/**
+ * 单任务详情。
+ * 按钮只给当前阶段可用的：规划中能改名/移出集/删除/推进；已推进只能看（改与删都拦在 CRUD 层）。
+ */
+export function buildTaskDetailView(
+  poolRoot: string,
+  cwd: string,
+  id: string,
+): { ok: boolean; view?: PoolPanelView; error?: string } {
+  const result = readTaskDetail(poolRoot, id);
+  if (!result.ok || !result.detail) return { ok: false, error: result.error ?? "读任务详情失败" };
+  const detail = result.detail;
+  const files = detail.files.slice(0, MAX_DETAIL_FILES);
+  const moreFiles = detail.files.length > MAX_DETAIL_FILES ? `（另有 ${detail.files.length - MAX_DETAIL_FILES} 个未列出）` : "";
+  const body = [
+    `**ID**：${detail.id}`,
+    `**名称**：${detail.name}`,
+    `**池**：${detail.pool || "—"}`,
+    `**任务集**：${detail.collection}`,
+    `**阶段**：${kindLabel(detail.stage)}`,
+    `**版本**：${detail.version}`,
+    `**优先级**：${detail.priority}（由 Pi 侧写入，面板不改）`,
+    `**提出人**：${detail.requesterName}`,
+    `**创建时间**：${detail.createdAt}`,
+    `**目录**：\`${shortPath(cwd, detail.dir)}\``,
+    `**文件**：${files.length > 0 ? files.join("、") : "（暂无）"}${moreFiles}`,
+  ].join("\n");
+  const items: PoolPanelViewItem[] = [];
+  if (detail.stage === PLANNING_STAGE_DIR) {
+    items.push({
+      kind: "buttons",
+      buttons: [
+        { label: "改名", action: { op: "task-rename-form" } },
+        { label: "移出任务集", action: { op: "task-leave-form" } },
+        { label: "删除", action: { op: "task-delete-pick", id: detail.id } },
+        { label: "推进到版本", action: { op: "push-one", id: detail.id } },
+      ],
+    });
+  } else {
+    items.push({ kind: "text", content: `已在「${kindLabel(detail.stage)}」，不能再改名/删除；要回退先点「撤销推进」。` });
+  }
+  return { ok: true, view: { title: `任务详情 · ${detail.id}`, content: body, items } };
+}
+
+/** 集内任务明细：含已推进的任务（集是跨阶段的分组），行内只给「详情」，不给推进 */
+export function buildCollectionDetailView(poolRoot: string, name: string): { view: PoolPanelView } {
+  const tasks = allStageTasks(poolRoot).filter((task) => task.collection === name);
+  if (tasks.length === 0) {
+    return { view: { title: `任务集 · ${name}（0 条）`, content: `任务集「${name}」下没有任务。` } };
+  }
+  const items: PoolPanelViewItem[] = tasks.map((task, index) => ({
+    kind: "task",
+    id: task.id,
+    text: `${index + 1}. ${task.id}\n${task.name} · ${kindLabel(task.stage)} · ${task.pool || "—"}`,
+    showPush: false,
+  }));
+  return { view: { title: `任务集 · ${name}（${tasks.length} 条）`, content: "", items } };
+}
+
+/** 回收站清单：每行一个「恢复」按钮（回收站只增不改，不做分页，超过 20 条只列最近的） */
+export function buildTrashView(cwd: string): { view: PoolPanelView } {
+  const entries = readTaskTrash(cwd).slice(-20).reverse();
+  if (entries.length === 0) {
+    return { view: { title: "最近删除（0 条）", content: "回收站是空的。" } };
+  }
+  const items: PoolPanelViewItem[] = entries.map((entry, index) => ({
+    kind: "text",
+    content: `${index + 1}. ${entry.id} · ${entry.name}\n删除于 ${entry.deletedAt}${entry.deletedBy ? ` · 操作人 ${entry.deletedBy}` : ""}`,
+  }));
+  // 恢复按钮按条目逐个排一行，避免一条消息里按钮太多
+  for (const entry of entries) {
+    items.push({ kind: "buttons", buttons: [{ label: `恢复 ${entry.id}`, action: { op: "task-restore", trashId: entry.trashId } }] });
+  }
+  return { view: { title: `最近删除（${entries.length} 条）`, content: "", items } };
+}
+
+/** 删除二次确认：把要删的东西摊开，确认按钮带 id */
+export function buildDeleteConfirmView(
+  poolRoot: string,
+  cwd: string,
+  id: string,
+): { ok: boolean; view?: PoolPanelView; error?: string } {
+  const result = readTaskDetail(poolRoot, id);
+  if (!result.ok || !result.detail) return { ok: false, error: result.error ?? "读任务详情失败" };
+  const detail = result.detail;
+  if (detail.stage !== PLANNING_STAGE_DIR) {
+    return { ok: false, error: `任务 ${id} 已在「${kindLabel(detail.stage)}」，不能删除` };
+  }
+  const body = [
+    `即将删除 **${detail.id}** · ${detail.name}`,
+    "",
+    `- 池：${detail.pool || "—"}`,
+    `- 任务集：${detail.collection}`,
+    `- 目录：\`${shortPath(cwd, detail.dir)}\``,
+    "",
+    "目录会整份移到回收站（`.pi/feishu/trash/pool/`），可在「最近删除」里恢复。",
+  ].join("\n");
+  return {
+    ok: true,
+    view: {
+      title: "确认删除",
+      content: body,
+      items: [
+        {
+          kind: "buttons",
+          buttons: [
+            { label: "确认删除", action: { op: "task-delete-confirm", id: detail.id } },
+            { label: "取消", action: { op: "page", page: "tasks" } },
+          ],
+        },
+      ],
+    },
+  };
+}
