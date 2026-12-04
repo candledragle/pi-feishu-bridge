@@ -30,12 +30,32 @@ import {
 import type { FeishuTransport } from "./transport.ts";
 import type { FeishuCardAction } from "./types.ts";
 
-/** 表单字段里勾选的任务数：用来区分「用户提交了但漏选版本号」与「陌生回调」 */
-function submittedPoolTaskCount(value: unknown): number {
-  if (!value || typeof value !== "object") return 0;
+/**
+ * 识别「推进到版本」卡片的提交：只要表单里出现 ids / version / version_pick 任一键就算。
+ * 用它把「用户真提交了但字段不全」与「陌生人构造的垃圾回调」分开 —— 前者必须回一句提示，
+ * 否则用户点了「确认推进」什么反应都没有（没勾任务时 ids 是空数组，也属于这种情况）。
+ */
+export function poolPushSubmission(value: unknown): { taskCount: number; versionRaw: string } | undefined {
+  if (!value || typeof value !== "object") return undefined;
   const raw = value as Record<string, unknown>;
   const fields = (raw.form && typeof raw.form === "object" ? raw.form : raw) as Record<string, unknown>;
-  return Array.isArray(fields.ids) ? fields.ids.filter((v) => typeof v === "string").length : 0;
+  const hasIds = Array.isArray(fields.ids);
+  const typed = typeof fields.version === "string" ? fields.version.trim() : "";
+  const picked = typeof fields.version_pick === "string" ? fields.version_pick.trim() : "";
+  if (!hasIds && !typed && !picked) return undefined;
+  const taskCount = hasIds ? (fields.ids as unknown[]).filter((v) => typeof v === "string").length : 0;
+  return { taskCount, versionRaw: typed || picked };
+}
+
+/** 池卡片上无法执行时的统一出口：说一句人话，别让点击变成静默（没 transport 就只能写日志） */
+async function notifyPoolNoop(
+  transport: FeishuTransport | undefined,
+  action: FeishuCardAction,
+  content: string,
+): Promise<undefined> {
+  debugLog("feishu.pool.card_noop", { chatId: action.chatId, content });
+  if (transport && action.chatId) await transport.sendText(action.chatId, content);
+  return undefined;
 }
 
 /** 面板与设置页用到的固定回调名（其余靠 parse* 探测） */
@@ -63,13 +83,19 @@ export async function handlePoolCardCallback(input: {
   // 先判断「这是不是池卡片」：不是就立刻交回去，别把别的卡片吞掉
   const isPoolOp = typeof rawValue.op === "string" && POOL_OPS.has(rawValue.op);
   const isPanel = Boolean(parsePoolPanelActionValue(action.value, action.formValue));
-  const isPush = Boolean(parsePoolPushActionValue(poolPushRaw)) || submittedPoolTaskCount(poolPushRaw) > 0;
+  const isPush = Boolean(parsePoolPushActionValue(poolPushRaw)) || poolPushSubmission(poolPushRaw) !== undefined;
   if (!isPoolOp && !isPanel && !isPush) return false;
 
     // 推进卡片上的「返回任务池」：把同一张卡换回面板（不另发消息），与首屏一样带上「全部任务」清单
     if ((action.value as Record<string, unknown> | undefined)?.op === "back-to-pool") {
       const root = poolRootOf(process.cwd());
-      if (!root) return undefined;
+      if (!root) {
+        return notifyPoolNoop(
+          transport,
+          action,
+          "没找到需求池目录（工作区根下的 知识库/需求池），先把知识库放回去再点一次。",
+        );
+      }
       return renderTaskListPanel(root, { cwd: process.cwd() });
     }
 
@@ -263,17 +289,23 @@ export async function handlePoolCardCallback(input: {
     // 任务池「推进到版本」卡片提交：表单字段在 formValue 里（飞书 form_submit 的形态）
     const poolPush = parsePoolPushActionValue(poolPushRaw);
     // 版本号不是必填项（下拉预选 + 手填二者其一），两个都空时飞书不拦；
-    // 回面板并说清怎么改，否则用户点「确认推进」像没反应。
+    // 回面板并说清缺了哪一项，否则用户点「确认推进」像没反应。
+    const pushForm = poolPushSubmission(poolPushRaw);
     const pushRoot = poolRootOf(process.cwd());
-    if (!poolPush && submittedPoolTaskCount(poolPushRaw) > 0) {
-      if (!pushRoot) return;
+    if (!poolPush && pushForm) {
+      if (!pushRoot) {
+        return notifyPoolNoop(transport, action, "没找到需求池目录（工作区根下的 知识库/需求池），没法推进。");
+      }
+      const reason =
+        pushForm.taskCount === 0
+          ? "还没勾选任务：先点任务前面的勾选框（可多选），再点「确认推进」。"
+          : !pushForm.versionRaw
+            ? "版本号必填：先在下拉里选一个已有版本，或在「新版本号」里填一个（如 1.2.0）后重新提交。"
+            : `版本号格式不对：「${pushForm.versionRaw}」不像版本号，按 1.2.0 这样的格式填。`;
       return renderPoolPanel(pushRoot, {
         cwd: process.cwd(),
         page: "tasks",
-        notice: {
-          level: "error",
-          content: "版本号必填：先在下拉里选一个已有版本，或在「新版本号」里填一个（如 1.2.0）后重新提交。",
-        },
+        notice: { level: "error", content: reason },
       });
     }
     if (poolPush) {
@@ -414,5 +446,13 @@ export async function handlePoolCardCallback(input: {
       return;
     }
 
+  // 池卡片上的按钮如果没被任何分支接住，回一句话 —— 静默失败用户只能反复点、然后来问
+  if ((isPoolOp || isPanel || isPush) && transport) {
+    await notifyPoolNoop(
+      transport,
+      action,
+      "这个按钮暂时没有可执行的操作（可能卡片是旧版本）。重新发 /pool 打开任务池再试一次。",
+    );
+  }
   return false;
 }

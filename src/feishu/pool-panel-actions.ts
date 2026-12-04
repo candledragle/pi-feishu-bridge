@@ -417,7 +417,19 @@ export async function handlePoolPanelAction(input: {
 
   // op === "new"：直接建一条规划中任务（任务集可选，空串 = 不归集）
   // 注意：这里必须显式判 op，不能当兜底 —— 之前写成兜底，任何未处理的新 op 都会建出一条空任务
-  if (panelAction.op !== "new") return undefined;
+  // 用字符串化的 op 比较：卡片可能来自旧版本 daemon，运行时会出现联合类型里没有的取值
+  const opName: string = panelAction.op;
+  if (opName !== "new") {
+    // 前端有按钮、后端没实现（或卡片比 daemon 旧）：回面板说一句，别让用户点了像没反应
+    debugLog("feishu.pool.panel_noop", { op: opName });
+    return renderPoolPanel(root, {
+      cwd: input.cwd,
+      notice: {
+        level: "info",
+        content: "这个操作暂时没有可执行的内容（可能卡片是旧版本），刷新任务池再试一次。",
+      },
+    });
+  }
   const created = createPlannedTask(root, {
     desc: panelAction.desc,
     pool: panelAction.pool,
