@@ -7,6 +7,7 @@
  */
 import {
   NOTICE_ICON,
+  taskRowButtons,
   type PoolPanelNotice,
   type PoolPanelView,
   type PoolPanelViewItem,
@@ -61,27 +62,44 @@ function markdownItem(content: string): Record<string, unknown> {
 }
 
 /**
- * 一行任务：一行文字 + 一个「详情」按钮（按钮回传里带任务ID）。
+ * 一行任务：标题文字在左列，操作按钮在右列**同一行**（按钮回传里带任务ID）。
  *
- * 2026-12-04（黄智样反馈「/pool 报 400」）：飞书卡片 2.0 单卡**元素**上限 200，超了直接拒发
- * （`code 230099 · ErrCode 11310 · element exceeds the limit`）。旧结构是
- * `column_set` + 两列 + 三个按钮（详情 / 推进 / 删除）≈7 个元素一行，任务涨到 28 条后整卡正好 200 个元素，
- * `/pool` 就再也发不出去。现在一行只占 2 个元素（文字 + 按钮），推进 / 改名 / 删除都进「详情」卡里点
- * （`pool-task-views.ts` 的 `buildTaskDetailView` 本来就带这几个按钮）。
+ * 2026-12-04 黄智样反馈「删除和推进到版本按钮没了，而且操作按钮要和任务标题同一行」：
+ * 按钮回到行内。但飞书卡片 2.0 单卡**元素**上限 200，超了直接拒发
+ * （`code 230099 · ErrCode 11310 · element exceeds the limit`）。这个行结构
+ * （column_set + 两列 + 文字 + 3 个按钮）一行 7 个元素，所以每页条数由
+ * `LIST_PAGE_SIZE` / `MAX_COLLECTION_ROWS` 压死（7 条/页），保证整卡留出余量。
  */
-function taskItemElements(item: Extract<PoolPanelViewItem, { kind: "task" }>): Record<string, unknown>[] {
-  return [
-    { tag: "markdown", content: item.text },
-    panelButton("详情", { op: "task-detail", id: item.id }),
-  ];
+function taskItemRow(item: Extract<PoolPanelViewItem, { kind: "task" }>): Record<string, unknown> {
+  const buttons = item.buttons ?? taskRowButtons(item.id, false);
+  return {
+    tag: "column_set",
+    flex_mode: "none",
+    background_style: "default",
+    columns: [
+      {
+        tag: "column",
+        width: "weighted",
+        weight: 5,
+        vertical_align: "center",
+        elements: [markdownItem(item.text)],
+      },
+      {
+        tag: "column",
+        width: "auto",
+        vertical_align: "center",
+        elements: buttons.map((button) => panelButton(button.label, button.action)),
+      },
+    ],
+  };
 }
 
 /** 结构化内容 → 卡片元素（文本 / 任务行 / 按钮排） */
 function viewItemElements(items: PoolPanelViewItem[]): Array<Record<string, unknown>> {
-  return items.flatMap((item) => {
-    if (item.kind === "text") return [markdownItem(item.content)];
-    if (item.kind === "buttons") return [buttonRow(item.buttons.map((b) => panelButton(b.label, b.action)))];
-    return taskItemElements(item);
+  return items.map((item) => {
+    if (item.kind === "text") return markdownItem(item.content);
+    if (item.kind === "buttons") return buttonRow(item.buttons.map((b) => panelButton(b.label, b.action)));
+    return taskItemRow(item);
   });
 }
 

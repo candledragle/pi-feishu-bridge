@@ -9,6 +9,7 @@ import { relative } from "node:path";
 import { allStageTasks, PLANNING_STAGE_DIR } from "./requirement-pool.ts";
 import { readTaskDetail, readTaskTrash } from "./pool-task-crud.ts";
 import type { PoolPanelView, PoolPanelViewItem } from "./pool-panel-types.ts";
+import { taskRowButtons } from "./pool-panel-types.ts";
 
 /** 详情正文里最多列几个文件，再多就折成一句提示（卡片有体积上限） */
 const MAX_DETAIL_FILES = 12;
@@ -68,10 +69,16 @@ export function buildTaskDetailView(
   return { ok: true, view: { title: `任务详情 · ${detail.id}`, content: body, items } };
 }
 
-/** 集内明细最多列几行：一行占 2 个元素（文字 + 详情按钮），卡片 200 元素硬上限，留余量给其他面板 */
-const MAX_COLLECTION_ROWS = 20;
+/**
+ * 集内明细最多列几行。
+ *
+ * 2026-12-04 黄智样要求「任务集里的任务也要能删/推进到版本，且按钮跟标题同一行」：
+ * 行结构回到 7 元素，加上其余三个页面的固定开销（约 100），10 行实测整卡 207 会被飞书拒发，
+ * 因此降到 7 行并保留「另有 N 条未列出」提示。
+ */
+const MAX_COLLECTION_ROWS = 7;
 
-/** 集内任务明细：含已推进的任务（集是跨阶段的分组），行内只给「详情」，不给推进 */
+/** 集内任务明细：含已推进的任务（集是跨阶段的分组）；规划中任务行内给推进/删除，已推进只给详情 */
 export function buildCollectionDetailView(poolRoot: string, name: string): { view: PoolPanelView } {
   const tasks = allStageTasks(poolRoot).filter((task) => task.collection === name);
   if (tasks.length === 0) {
@@ -82,6 +89,7 @@ export function buildCollectionDetailView(poolRoot: string, name: string): { vie
     kind: "task",
     id: task.id,
     text: `${index + 1}. ${task.id}\n${task.name} · ${kindLabel(task.stage)} · ${task.pool || "—"}`,
+    buttons: taskRowButtons(task.id, task.stage === PLANNING_STAGE_DIR),
   }));
   if (tasks.length > shown.length) {
     // 不列全不是懒：一张卡超过 200 个元素飞书直接拒发，剩下的是要看用命令

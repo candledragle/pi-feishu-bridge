@@ -122,18 +122,45 @@ export type PoolPanelAction =
 /**
  * 结果区里的一块内容：
  * - `text`：一段 markdown（分组标题 / 分页提示 / 空清单提示）
- * - `task`：一行任务，下面跟一个「详情」按钮（按钮里带任务ID）
+ * - `task`：一行任务，右侧与标题同一行跟按钮（默认只给「详情」）
  * - `buttons`：一排按钮（清单翻页）
  *
  * 为什么不用一大段 markdown：markdown 里塞不了按钮，而清单的诉求正是「每条任务一个按钮」
  * （2026-12-03 用户要求）。
- * 为什么一行只给一个按钮：卡片 2.0 单卡元素上限 200（超了 400 / ErrCode 11310），
- * 多按钮的行把整卡顶爆过（2026-12-04），推进与删除改到「详情」卡里点。
+ * 为什么行内按钮只给规划中任务：卡片 2.0 单卡元素上限 200（超了 400 / ErrCode 11310），
+ * 三个按钮的行一行占 7 个元素，所以每页条数由 `LIST_PAGE_SIZE` / `MAX_COLLECTION_ROWS` 压死
+ * （2026-12-04 黄智样要求「删除/推进到版本放到标题同一行」后重新调低）。
  */
 export type PoolPanelViewItem =
   | { kind: "text"; content: string }
-  | { kind: "task"; id: string; text: string }
+  | {
+      kind: "task";
+      id: string;
+      text: string;
+      /** 行内按钮；不给就默认一个「详情」 */
+      buttons?: Array<{ label: string; action: Record<string, unknown> }>;
+    }
   | { kind: "buttons"; buttons: Array<{ label: string; action: Record<string, unknown> }> };
+
+/**
+ * 一行任务右侧的按钮：规划中任务给「详情 / 推进到版本 / 删除」，已推进任务只给「详情」。
+ *
+ * 已推进任务不能再推进、也不让在清单里一键删（要先撤销推进），所以不给这两个按钮，
+ * 避免点了报错（2026-12-04 黄智样要求把删除与推进放到标题同一行）。
+ */
+export function taskRowButtons(
+  id: string,
+  planning: boolean,
+): Array<{ label: string; action: Record<string, unknown> }> {
+  const buttons: Array<{ label: string; action: Record<string, unknown> }> = [
+    { label: "详情", action: { op: "task-detail", id } },
+  ];
+  if (planning) {
+    buttons.push({ label: "推进到版本", action: { op: "push-one", id } });
+    buttons.push({ label: "删除", action: { op: "task-delete-pick", id } });
+  }
+  return buttons;
+}
 
 /**
  * 飞书卡片 2.0 单卡元素数量硬上限。

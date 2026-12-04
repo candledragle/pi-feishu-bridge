@@ -444,11 +444,16 @@ test("TC-POOL-40 面板回调就地刷新：建任务/看清单都返回面板�
     (el: any) => el.tag === "collapsible_panel" && el.element_id === "pool_panel_view",
   );
   assert.ok(panel, "清单必须放在折叠面板里");
-  // 2026-12-04 起清单是「一行文字 + 一个『详情』按钮」：卡片 200 元素上限，行内不再放推进/删除
-  const taskRow = (panel.elements as any[]).find((el: any) => el.tag === "markdown");
-  assert.ok(String(taskRow?.content).includes("面板建的任务"));
-  const rowButton = (panel.elements as any[]).find((el: any) => el.tag === "button");
-  assert.equal(rowButton.behaviors[0].value.op, "task-detail");
+  // 2026-12-04 起清单是「标题占左列、操作按钮同一行放右列」：详情/推进到版本/删除
+  const taskRow = (panel.elements as any[]).find(
+    (el: any) => el.tag === "column_set" && el.columns?.[0]?.elements?.[0]?.tag === "markdown",
+  );
+  assert.ok(String(taskRow?.columns[0].elements[0].content).includes("面板建的任务"));
+  const rowButtons = taskRow.columns[1].elements as any[];
+  assert.deepEqual(
+    rowButtons.map((btn: any) => btn.behaviors[0].value.op),
+    ["task-detail", "push-one", "task-delete-pick"],
+  );
   assert.ok(String(panel.header.title.content).includes("全部任务"));
 
   // 没有可推进任务时返回提示条，而不是发一句文本

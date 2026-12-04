@@ -18,14 +18,24 @@ import {
   readPoolTasks,
   type PoolTask,
 } from "./requirement-pool.ts";
-import type { PoolPanelPage, PoolPanelStats, PoolPanelView, PoolPanelViewItem } from "./pool-panel-types.ts";
+import {
+  taskRowButtons,
+  type PoolPanelPage,
+  type PoolPanelStats,
+  type PoolPanelView,
+  type PoolPanelViewItem,
+} from "./pool-panel-types.ts";
 
 /**
- * 任务清单每页条数：一行任务只占 2 个元素（行文字 + 「详情」按钮），
- * 15 行 = 30 个元素，加上统计/提示/翻页与一级分类面板仍远低于卡片 2.0 的 200 元素硬上限
- * （2026-12-04 之前一行占 7 个，整卡顶到 200 就发不出去，`/pool` 报 400）。
+ * 任务清单每页条数。
+ *
+ * 2026-12-04 黄智样要求「删除与推进到版本按钮放回行内、与标题同一行」，于是每行回到 7 个元素
+ * （column_set + 两列 + 文字 + 3 个按钮）。飞书卡片 2.0 单卡 200 元素硬上限，其余四个页面的固定开销
+ * 约 100 个（含按钮文字），所以行数必须从 15 降到 7：实测每页 10 行时整卡 207 个元素，飞书直调接口回
+ * `code 230099 / ErrCode 11310`；7 行时整卡约 175，留出加任务/加任务集的余量。
+ * 调大这个值前先用改了按钮的卡片直调飞书接口验一遍，别拿线上 /pool 试。
  */
-export const LIST_PAGE_SIZE = 15;
+export const LIST_PAGE_SIZE = 7;
 
 /**
  * 一行任务的文字：序号 + 需求ID + 名称 + 阶段（非规划中才标）/ 池（跨池时）/ 版本 / 任务集。
@@ -94,6 +104,7 @@ export function buildTaskListView(
         kind: "task",
         id: task.id,
         text: taskRowText(planningIndex >= 0 ? planningIndex + 1 : undefined, task, !options.pool),
+        buttons: taskRowButtons(task.id, task.stage === PLANNING_STAGE_DIR),
       });
     }
   }
