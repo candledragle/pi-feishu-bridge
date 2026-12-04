@@ -23,6 +23,7 @@ import {
   renameGroup,
   resolveVisibleMembers,
   sendGroupAnnouncement,
+  setGroupManagers,
 } from "./group-provision.ts";
 
 export async function provisionGroupsFor(
@@ -49,6 +50,9 @@ export async function provisionGroupsFor(
     const members = Array.from(
       new Set([...visible, ...memberOpenIds, ...ownerOpenIds, brief.requester ?? ""].filter(Boolean)),
     );
+    // 群管理员 = 拉群操作人（用户 2026-12-04 定：拉人进群时第一个设为管理员）；
+    // 自动建群没有操作人时退化成需求提出人，都没有就不设（不让随机员工当管理员）。
+    const managerOpenId = memberOpenIds.find((id) => Boolean(id)) || brief.requester || "";
 
     // 已经有群（撤销后重新推进会走到这里）→ 复用原群，别再建一个：
     // 否则旧群成孤儿、消息分流，同一需求两个群谁也说不清哪个是准的。
@@ -56,6 +60,7 @@ export async function provisionGroupsFor(
       const chatId = brief.groupChatId;
       const renamed = await renameGroup(transport, chatId, groupName);
       const added = await addGroupMembers(transport, chatId, members);
+      const managed = await setGroupManagers(transport, chatId, [managerOpenId]);
       if (await applyGroupStageAvatar(transport, chatId, "分析中", avatarCachePath(process.cwd()))) {
         setNeedAvatarStage(brief.dir, "分析中");
       }
@@ -68,6 +73,7 @@ export async function provisionGroupsFor(
       const notes = [`已复用原群「${groupName}」并 @所有人（需求 ${id}，版本 ${version}）`];
       if (!renamed.ok) notes.push(renamed.error ?? "群改名失败");
       if (!added.ok) notes.push(added.error ?? "群补人失败");
+      if (!managed.ok) notes.push(managed.error ?? "设置群管理员失败");
       if (!resent.ok) notes.push(`群内消息发送失败：${resent.error}`);
       lines.push(notes.join("；"));
       debugLog("feishu.pool.group_reused", { id, chatId, renamed: renamed.ok, noticeOk: resent.ok });
@@ -82,6 +88,8 @@ export async function provisionGroupsFor(
       continue;
     }
     setNeedGroupChat(brief.dir, created.chatId);
+    // 新群立刻把拉群操作人设为管理员（机器人是群主，这时候才有权指定）
+    const managed = await setGroupManagers(transport, created.chatId, [managerOpenId]);
     // 新群立刻挂「分析中」头像，不用等 5 分钟那一轮同步
     if (await applyGroupStageAvatar(transport, created.chatId, "分析中", avatarCachePath(process.cwd()))) {
       setNeedAvatarStage(brief.dir, "分析中");
@@ -97,6 +105,7 @@ export async function provisionGroupsFor(
         ? `已建群「${groupName}」并 @所有人（需求 ${id}，版本 ${version}）`
         : `已建群「${groupName}」，但群内消息发送失败：${sent.error}`,
     );
+    if (!managed.ok) lines.push(managed.error ?? "设置群管理员失败");
     debugLog("feishu.pool.group_created", { id, chatId: created.chatId, ok: sent.ok });
   }
   return lines;

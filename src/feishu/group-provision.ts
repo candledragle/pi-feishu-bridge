@@ -148,6 +148,35 @@ export async function addGroupMembers(
   }
 }
 
+/**
+ * 把群成员设为群管理员（任务池拉群时 = 拉群操作人）。
+ * 飞书接口：`POST /open-apis/im/v1/chats/:chat_id/managers/add_managers`，`member_id_type=open_id`。
+ * 限制：只有群主能指定管理员 —— 机器人建群后即群主，所以建群成功后立刻调用；
+ * 权限 `im:chat`（已在用，群改名用的同一条）或 `im:chat.managers:write_only`。
+ */
+export async function setGroupManagers(
+  transport: FeishuTransport,
+  chatId: string,
+  openIds: string[],
+): Promise<{ ok: boolean; error?: string }> {
+  const ids = Array.from(new Set(openIds.filter(Boolean)));
+  if (ids.length === 0) return { ok: true };
+  try {
+    await transport.requestApi({
+      url: `/open-apis/im/v1/chats/${chatId}/managers/add_managers`,
+      method: "POST",
+      params: { member_id_type: "open_id" },
+      data: { manager_ids: ids },
+    });
+    return { ok: true };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    // 232038=操作者不是群主；缺 im:chat / im:chat.managers:write_only 也会落到这里
+    debugLog("feishu.group.set_managers_failed", { chatId, count: ids.length, error });
+    return { ok: false, error: `设置群管理员失败：${error}` };
+  }
+}
+
 export async function sendGroupAnnouncement(
   transport: FeishuTransport,
   chatId: string,

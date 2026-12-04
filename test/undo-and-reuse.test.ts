@@ -57,6 +57,43 @@ const baseManifest = {
   requester_name: "黄智样",
 };
 
+test("TC-POOL-85 建新群后把拉群操作人设为群管理员", async () => {
+  const root = makeWorkspace({ ...baseManifest, group_chat_id: "" });
+  const calls: Call[] = [];
+  const lines = await provisionGroupsFor(makeTransport(calls), root, ["R-20261201-demo"], "1.5.0", ["ou_operator"], {
+    includeEveryone: false,
+  });
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /已建群/);
+  const manager = calls.find(
+    (c) => c.url === "/open-apis/im/v1/chats/oc_brand_new/managers/add_managers" && c.method === "POST",
+  );
+  assert.ok(manager, "应把操作人设为群管理员");
+  assert.deepEqual((manager?.data as { manager_ids?: string[] }).manager_ids, ["ou_operator"]);
+});
+
+test("TC-POOL-86 没传操作人时管理员退化为需求提出人", async () => {
+  const root = makeWorkspace({ ...baseManifest, group_chat_id: "" });
+  const calls: Call[] = [];
+  await provisionGroupsFor(makeTransport(calls), root, ["R-20261201-demo"], "1.5.0", [], { includeEveryone: false });
+  const manager = calls.find((c) => c.url.endsWith("/managers/add_managers"));
+  assert.ok(manager, "提出人应被设为管理员");
+  assert.deepEqual((manager?.data as { manager_ids?: string[] }).manager_ids, ["ou_requester"]);
+});
+
+test("TC-POOL-87 复用旧群时同样把拉群操作人设为管理员", async () => {
+  const root = makeWorkspace({ ...baseManifest, stage: "分析中", avatar_stage: "" });
+  const calls: Call[] = [];
+  await provisionGroupsFor(makeTransport(calls), root, ["R-20261201-demo"], "1.5.0", ["ou_operator"], {
+    includeEveryone: false,
+  });
+  const manager = calls.find(
+    (c) => c.url === "/open-apis/im/v1/chats/oc_existing/managers/add_managers" && c.method === "POST",
+  );
+  assert.ok(manager, "复用群也应把操作人设为管理员");
+  assert.deepEqual((manager?.data as { manager_ids?: string[] }).manager_ids, ["ou_operator"]);
+});
+
 test("TC-POOL-80 撤销后群头像回到分析中、群里 @所有人 说明，manifest 清空版本", async () => {
   const root = makeWorkspace({ ...baseManifest });
   const calls: Call[] = [];
