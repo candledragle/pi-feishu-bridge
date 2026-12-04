@@ -9,6 +9,8 @@
  * 所以「识别到但还没登记」的任务集/版本要作为选项一起塞进去；选项个数受卡片体量限制，最多 20 个。
  */
 import type { PoolIntent } from "./nl-pool-intent.ts";
+import { normalizeVersionName } from "./versions.ts";
+import { VERSION_NAME_PATTERN } from "./release-tasks.ts";
 
 /** 任务集下拉里「不归集」的占位值 */
 const NO_COLLECTION = "__none__";
@@ -16,6 +18,17 @@ const NO_COLLECTION = "__none__";
 const NO_VERSION = "__skip__";
 /** 单个下拉最多列多少项（卡片体量 + 可点性） */
 const MAX_OPTIONS = 20;
+
+/**
+ * 任务集选项文案：必须带「（任务集）」后缀。
+ * 版本池的任务集常按版本号命名（`v1.3.6`），不加后缀时它与下面的「版本」下拉长得一模一样，
+ * 用户会以为出现了两个版本字段（2026-12-04 黄智样反馈）。
+ */
+function collectionLabel(name: string, kind: "existing" | "new"): string {
+  const versionLike = VERSION_NAME_PATTERN.test(name.trim());
+  if (kind === "new") return versionLike ? `${name}（新建任务集，不是版本）` : `${name}（新建任务集）`;
+  return versionLike ? `${name}（任务集，不是版本）` : `${name}（任务集）`;
+}
 
 export type PoolIntentCardContext = {
   /** 已登记的任务集名称（任务集不属于池），用于下拉 */
@@ -41,13 +54,15 @@ function collectionSelect(intent: PoolIntent, ctx: PoolIntentCardContext) {
   const values: Array<{ label: string; value: string }> = [{ label: "不归集", value: NO_COLLECTION }];
   const seen = new Set<string>([NO_COLLECTION]);
   if (intent.collection && !seen.has(intent.collection)) {
-    values.push({ label: `${intent.collection}（新建）`, value: intent.collection });
+    // 识别出的集名可能早已登记（同名集）：别把已有集错标成「新建」
+    const registered = ctx.collections.some((item) => item.name === intent.collection);
+    values.push({ label: collectionLabel(intent.collection, registered ? "existing" : "new"), value: intent.collection });
     seen.add(intent.collection);
   }
   for (const item of ctx.collections) {
     if (values.length >= MAX_OPTIONS) break;
     if (seen.has(item.name)) continue;
-    values.push({ label: item.name, value: item.name });
+    values.push({ label: collectionLabel(item.name, "existing"), value: item.name });
     seen.add(item.name);
   }
   const initial = intent.collection && seen.has(intent.collection) ? intent.collection : NO_COLLECTION;
@@ -60,13 +75,26 @@ function collectionSelect(intent: PoolIntent, ctx: PoolIntentCardContext) {
   };
 }
 
-/** 版本下拉：只建不推进 + 进行中版本 + 识别到的新版本 */
+/**
+ * 识别出的版本能对上哪个已登记版本（归一后相等）；对不上返回 undefined。
+ * `1.3.6` 与 `v1.3.6` 在登记表里是两条，对不上就会再登记一条重复版本。
+ */
+function matchRegisteredVersion(intent: PoolIntent, ctx: PoolIntentCardContext): string | undefined {
+  const raw = intent.version?.trim();
+  if (!raw) return undefined;
+  const target = normalizeVersionName(raw);
+  return ctx.versions.find((name) => normalizeVersionName(name) === target);
+}
+
+/** 版本下拉：只建不推进 + 进行中版本（归一后去重）；识别到的新版本交给下面的输入框 */
 function versionSelect(intent: PoolIntent, ctx: PoolIntentCardContext) {
   const values: Array<{ label: string; value: string }> = [{ label: "只建任务，暂不推进", value: NO_VERSION }];
   const seen = new Set<string>([NO_VERSION]);
-  if (intent.version && !seen.has(intent.version)) {
-    values.push({ label: `${intent.version}（新版本）`, value: intent.version });
-    seen.add(intent.version);
+  const matched = matchRegisteredVersion(intent, ctx);
+  // 先放命中的版本：它是 initial_option，被 MAX_OPTIONS 截掉会让飞书整卡拒收
+  if (matched) {
+    values.push({ label: matched, value: matched });
+    seen.add(matched);
   }
   for (const name of ctx.versions) {
     if (values.length >= MAX_OPTIONS) break;
@@ -74,14 +102,28 @@ function versionSelect(intent: PoolIntent, ctx: PoolIntentCardContext) {
     values.push({ label: name, value: name });
     seen.add(name);
   }
-  // 用户明确说了「并拉群 / 推进到 X」，默认就选中那个版本；否则默认不推进，避免手滑把任务推进错版本
-  const initial = intent.version && seen.has(intent.version) ? intent.version : NO_VERSION;
   return {
     tag: "select_static",
     name: "nl_version",
-    placeholder: plain("推进到哪个版本（可不选）"),
-    initial_option: initial,
+    placeholder: plain("推进到哪个版本（已有版本；新版本号在下面填）"),
+    initial_option: matched ?? NO_VERSION,
     options: values.map((item) => selectOption(item.label, item.value)),
+  };
+}
+
+/**
+ * 新版本号输入框：识别出的版本不在登记表里时预填。
+ * 与 `/pool` 的「推进任务到版本」卡同构 —— 一个下拉选已有版本、一个输入框填新版本号，手填优先。
+ */
+function versionInput(intent: PoolIntent, ctx: PoolIntentCardContext) {
+  const matched = matchRegisteredVersion(intent, ctx) !== undefined;
+  const prefill = intent.version && !matched ? intent.version.trim() : "";
+  return {
+    tag: "input",
+    name: "nl_version_input",
+    placeholder: plain("新版本号，例如 1.3.6（用已有版本就在上面下拉里选）"),
+    max_length: 20,
+    ...(prefill ? { default_value: prefill } : {}),
   };
 }
 
@@ -106,6 +148,7 @@ function recognizedMarkdown(intent: PoolIntent): string {
 export function buildPoolIntentCard(intent: PoolIntent, ctx: PoolIntentCardContext): Record<string, unknown> {
   const collection = collectionSelect(intent, ctx);
   const version = versionSelect(intent, ctx);
+  const versionText = versionInput(intent, ctx);
   return {
     config: { wide_screen_mode: true },
     header: { template: "turquoise", title: plain("确认建任务") },
@@ -131,6 +174,7 @@ export function buildPoolIntentCard(intent: PoolIntent, ctx: PoolIntentCardConte
           },
           collection,
           version,
+          versionText,
           {
             tag: "select_static",
             name: "nl_group",

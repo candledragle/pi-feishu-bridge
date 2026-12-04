@@ -16,7 +16,7 @@ import { parseDraftIntakeValue, parsePoolPanelActionValue, parsePoolPushActionVa
 import { handlePoolPanelAction, renderPoolPanel, renderTaskListPanel } from "./pool-panel-actions.ts";
 import { createPlannedTask, poolRootOf, promoteToVersion } from "./requirement-pool.ts";
 import { provisionGroupsFor } from "./provision-groups.ts";
-import { isVersionClosed } from "./versions.ts";
+import { isVersionClosed, matchExistingVersion } from "./versions.ts";
 import { syncFeedbackToPool } from "./feedback-intake.ts";
 import { findMemberByName, resolveMemberDirectory } from "./group-provision.ts";
 import {
@@ -373,20 +373,22 @@ export async function handlePoolCardCallback(input: {
       const lines = [
         `已建任务 ${created.id}（${intent.pool}${intent.collection ? `，任务集：${intent.collection}` : ""}）`,
       ];
-      if (intent.version) {
-        if (isVersionClosed(root, intent.version)) {
-          lines.push(`版本 ${intent.version} 已关闭，未推进；用 /pool-push ${created.id} <进行中版本> 推进`);
+      // 识别/手填的版本号未必带 v（1.3.6 vs v1.3.6）：先对齐已登记写法，否则 ensureVersion 会再登记一条重复版本
+      const versionName = intent.version ? matchExistingVersion(root, intent.version) ?? intent.version : "";
+      if (versionName) {
+        if (isVersionClosed(root, versionName)) {
+          lines.push(`版本 ${versionName} 已关闭，未推进；用 /pool-push ${created.id} <进行中版本> 推进`);
         } else {
-          const result = promoteToVersion(root, [created.id], intent.version, new Date());
+          const result = promoteToVersion(root, [created.id], versionName, new Date());
           if (result.promoted.length > 0) {
-            lines.push(`已推进到 ${intent.version}（状态：分析中）`);
+            lines.push(`已推进到 ${versionName}（状态：分析中）`);
             if (intent.wantGroup) {
               // 群聊里点的卡片不拉全体成员：私聊默认拉全公司（用户就是在这个场景下要求的）
               const groupLines = await provisionGroupsFor(
                 transport,
                 nlValue.cwd || process.cwd(),
                 result.promoted,
-                intent.version,
+                versionName,
                 [action.operatorOpenId ?? ""],
                 { includeEveryone: nlValue.session !== "group" },
               );
@@ -405,7 +407,7 @@ export async function handlePoolCardCallback(input: {
         id: created.id,
         pool: intent.pool,
         collection: intent.collection,
-        version: intent.version,
+        version: versionName,
         wantGroup: intent.wantGroup,
         session: nlValue.session,
       });

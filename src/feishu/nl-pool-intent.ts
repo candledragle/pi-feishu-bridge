@@ -184,7 +184,11 @@ export function readPoolIntentForm(fields: Record<string, unknown> | undefined):
   const desc = typeof flat.nl_desc === "string" ? flat.nl_desc.trim() : "";
   const poolRaw = flat.nl_pool === "版本池" ? "版本池" : "临时池";
   const collectionRaw = typeof flat.nl_collection === "string" ? flat.nl_collection.trim() : "";
-  const versionRaw = typeof flat.nl_version === "string" ? flat.nl_version.trim() : "";
+  // 版本有两条来源（与 `/pool` 推进卡同口径）：下拉选中的已有版本 `nl_version`、手填的新版本号 `nl_version_input`；
+  // 输入框留空才用下拉 —— 手填优先，否则「选了下拉又填了输入框」时分不清用户想要哪个。
+  const versionPicked = typeof flat.nl_version === "string" ? flat.nl_version.trim() : "";
+  const versionTyped = typeof flat.nl_version_input === "string" ? flat.nl_version_input.trim() : "";
+  const versionRaw = versionTyped || versionPicked;
   const groupRaw = flat.nl_group;
   if (!desc) return undefined;
   return {

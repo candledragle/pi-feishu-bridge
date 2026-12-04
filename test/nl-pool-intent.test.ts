@@ -149,3 +149,71 @@ test("卡片按钮回调值带工作区根与会话类型（群里点卡不该�
   assert.equal(values[0].session, "group");
   assert.equal(values[0].cwd, "/tmp/workspace");
 });
+
+/**
+ * 版本字段两件套（2026-12-04 黄智样反馈「推进到版本有两个下拉，正常应一个是 input 填新版本」）：
+ * 下拉只放已登记版本，新版本号走输入框；识别出的版本若与已有版本归一相等（1.3.6 vs v1.3.6）要预选登记名，
+ * 不能当「新版本」再登记一条。
+ */
+function findField(card: Card, name: string): Card | undefined {
+  let hit: Card | undefined;
+  walk(card, (node) => {
+    if (!hit && (node.tag === "input" || node.tag === "select_static") && node.name === name) hit = node;
+  });
+  return hit;
+}
+
+function optionValues(field: Card): string[] {
+  return ((field.options as Array<{ value: string }> | undefined) ?? []).map((item) => item.value);
+}
+
+function optionLabels(field: Card): string[] {
+  return ((field.options as Array<{ text?: { content?: string } }> | undefined) ?? []).map(
+    (item) => item.text?.content ?? "",
+  );
+}
+
+test("版本字段：已有版本走下拉，识别到的新版本走输入框", () => {
+  const card = buildPoolIntentCard(
+    { desc: "x", pool: "版本池", version: "1.3.8", wantGroup: false, source: "" },
+    CARD_CTX,
+  );
+  const select = findField(card, "nl_version");
+  const input = findField(card, "nl_version_input");
+  assert.ok(select, "必须有版本下拉");
+  assert.ok(input, "必须有新版本号输入框");
+  assert.equal(select.initial_option, "__skip__", "识别到的新版本不该塞进下拉，否则与输入框重复");
+  assert.equal(input.default_value, "1.3.8", "识别到的新版本要预填进输入框");
+  assert.ok(!optionValues(select).includes("1.3.8"), "新版本号不进下拉选项");
+});
+
+test("版本归一：识别 1.3.6 命中已登记 v1.3.6 时下拉预选登记名，不预填新版本号", () => {
+  const card = buildPoolIntentCard(
+    { desc: "x", pool: "版本池", version: "1.3.6", wantGroup: false, source: "" },
+    { ...CARD_CTX, versions: ["v1.3.6"] },
+  );
+  const select = findField(card, "nl_version")!;
+  assert.equal(select.initial_option, "v1.3.6");
+  assert.ok(optionValues(select).includes("v1.3.6"), "initial_option 必须在 options 里");
+  const input = findField(card, "nl_version_input")!;
+  assert.equal(input.default_value, undefined, "已命中已有版本时不该预填新版本号");
+});
+
+test("读表单：新版本号输入框优先于下拉", () => {
+  const typed = readPoolIntentForm({ nl_desc: "x", nl_version: "v1.3.6", nl_version_input: "1.4.0" });
+  assert.equal(typed?.version, "1.4.0");
+  const picked = readPoolIntentForm({ nl_desc: "x", nl_version: "v1.3.6", nl_version_input: "" });
+  assert.equal(picked?.version, "v1.3.6");
+  const neither = readPoolIntentForm({ nl_desc: "x", nl_version: "__skip__", nl_version_input: "" });
+  assert.equal(neither?.version, undefined);
+});
+
+test("任务集选项带后缀：版本号形态的集名要写明不是版本", () => {
+  const card = buildPoolIntentCard(
+    { desc: "x", pool: "版本池", collection: "v1.3.5", wantGroup: false, source: "" },
+    CARD_CTX,
+  );
+  const select = findField(card, "nl_collection")!;
+  const labels = optionLabels(select);
+  assert.ok(labels.includes("v1.3.5（任务集，不是版本）"), `实际选项：${labels.join(" | ")}`);
+});

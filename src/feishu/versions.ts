@@ -86,6 +86,27 @@ export function findVersion(poolRoot: string, name: string): VersionRecord | und
   return readVersions(poolRoot).find((item) => item.name === target);
 }
 
+/**
+ * 版本名归一：去空白、去前导 `v`。
+ * 与 `release-tasks.ts` 的 `normalizeVersion` 同口径（那边是纯函数比对用，这里给登记表匹配用）。
+ */
+export function normalizeVersionName(raw: string): string {
+  return raw.trim().replace(/^[vV]/, "");
+}
+
+/**
+ * 按「归一后相等」在登记表里找已有版本，返回登记表里的原始名字。
+ *
+ * 为什么需要它：`ensureVersion` 只做精确匹配，`1.3.6` 与 `v1.3.6` 会被登记成两个版本；
+ * 自然语言卡片识别出的版本号未必带 `v`，推进前必须先用它对齐已登记的写法。
+ * 已关闭的版本同样会命中 —— 保留原名才能让 `isVersionClosed` 拦住推进。
+ */
+export function matchExistingVersion(poolRoot: string, raw: string): string | undefined {
+  const target = normalizeVersionName(raw);
+  if (!target) return undefined;
+  return readVersions(poolRoot).find((item) => normalizeVersionName(item.name) === target)?.name;
+}
+
 /** 版本是否已关闭（未登记的版本视为可推进，首次推进会自动登记） */
 export function isVersionClosed(poolRoot: string, name: string): boolean {
   return findVersion(poolRoot, name)?.state === "已关闭";
