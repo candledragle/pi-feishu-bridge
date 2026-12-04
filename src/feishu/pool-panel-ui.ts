@@ -61,45 +61,27 @@ function markdownItem(content: string): Record<string, unknown> {
 }
 
 /**
- * 一行任务：左边文字，右边「详情」+「推进」两个小按钮。
- * 用 column_set 而不是 action 容器：2.0 已不支持 action，按钮必须直接放在列里。
- * showPush=false（已推进任务）时只留「详情」，避免点了推进报错。
+ * 一行任务：一行文字 + 一个「详情」按钮（按钮回传里带任务ID）。
+ *
+ * 2026-12-04（黄智样反馈「/pool 报 400」）：飞书卡片 2.0 单卡**元素**上限 200，超了直接拒发
+ * （`code 230099 · ErrCode 11310 · element exceeds the limit`）。旧结构是
+ * `column_set` + 两列 + 三个按钮（详情 / 推进 / 删除）≈7 个元素一行，任务涨到 28 条后整卡正好 200 个元素，
+ * `/pool` 就再也发不出去。现在一行只占 2 个元素（文字 + 按钮），推进 / 改名 / 删除都进「详情」卡里点
+ * （`pool-task-views.ts` 的 `buildTaskDetailView` 本来就带这几个按钮）。
  */
-function taskItemRow(item: Extract<PoolPanelViewItem, { kind: "task" }>): Record<string, unknown> {
-  const buttons = [panelButton("详情", { op: "task-detail", id: item.id })];
-  if (item.showPush !== false) {
-    buttons.push(panelButton(item.buttonLabel ?? "推进", { op: "push-one", id: item.id }));
-    // 删除只在规划中任务上出现：已推进的任务由 CRUD 层拒绝删除，按钮放上去只会点了报错
-    buttons.push(panelButton("删除", { op: "task-delete-pick", id: item.id }));
-  }
-  return {
-    tag: "column_set",
-    flex_mode: "none",
-    background_style: "default",
-    columns: [
-      {
-        tag: "column",
-        width: "weighted",
-        weight: 5,
-        vertical_align: "center",
-        elements: [{ tag: "markdown", content: item.text }],
-      },
-      {
-        tag: "column",
-        width: "auto",
-        vertical_align: "center",
-        elements: buttons,
-      },
-    ],
-  };
+function taskItemElements(item: Extract<PoolPanelViewItem, { kind: "task" }>): Record<string, unknown>[] {
+  return [
+    { tag: "markdown", content: item.text },
+    panelButton("详情", { op: "task-detail", id: item.id }),
+  ];
 }
 
 /** 结构化内容 → 卡片元素（文本 / 任务行 / 按钮排） */
 function viewItemElements(items: PoolPanelViewItem[]): Array<Record<string, unknown>> {
-  return items.map((item) => {
-    if (item.kind === "text") return markdownItem(item.content);
-    if (item.kind === "buttons") return buttonRow(item.buttons.map((b) => panelButton(b.label, b.action)));
-    return taskItemRow(item);
+  return items.flatMap((item) => {
+    if (item.kind === "text") return [markdownItem(item.content)];
+    if (item.kind === "buttons") return [buttonRow(item.buttons.map((b) => panelButton(b.label, b.action)))];
+    return taskItemElements(item);
   });
 }
 

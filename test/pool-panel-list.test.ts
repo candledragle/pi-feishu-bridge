@@ -1,7 +1,10 @@
 /**
- * 任务清单的「每行一个推进按钮」与分页（2026-12-03 用户要求）：
- * 看全部任务 / 看某个池的任务时，每条任务右侧要有「推进到版本」按钮，
- * 点了直接换出已勾好这条任务的推进卡，不用再去多选里翻。
+ * 任务清单的行结构与分页 + 卡片元素预算守卫。
+ *
+ * 2026-12-03（用户要求）：看全部任务 / 看某个池时，每条任务要能就地看详情；
+ * 2026-12-04（黄智样反馈 `/pool` 报 400）：原来每行「文字列 + 详情/推进/删除三按钮」共 7 个元素，
+ * 任务一多整卡顶到卡片 2.0 的 200 元素硬上限，飞书直接拒发（`code 230099 · ErrCode 11310`）。
+ * 现在每行只占 2 个元素（文字 + 「详情」按钮），推进/删除都进详情卡里点。
  *
  * 只测纯逻辑与磁盘读写，不联网。
  */
@@ -14,6 +17,8 @@ import { createPlannedTask, moveTaskToCollection, promoteToVersion, readPoolTask
 import { LIST_PAGE_SIZE, handlePoolPanelAction, renderTaskListPanel } from "../src/feishu/pool-panel-actions.ts";
 import { readPoolPanelStats } from "../src/feishu/pool-panel-list.ts";
 import { parsePoolPanelActionValue } from "../src/feishu/pool-panel-card.ts";
+import { MAX_CARD_ELEMENTS } from "../src/feishu/pool-panel-types.ts";
+import { buildCollectionDetailView } from "../src/feishu/pool-task-views.ts";
 
 const roots: string[] = [];
 
@@ -48,18 +53,40 @@ function panelOf(card: any): any {
   return panel;
 }
 
-/** 取面板里的任务行（结构：column_set → [文本列, 按钮列：详情 + 推进]） */
-function taskRowsOf(panel: any): any[] {
-  return (panel.elements as any[]).filter(
-    (el: any) =>
-      el.tag === "column_set" &&
-      (el.columns?.[1]?.elements ?? []).some((btn: any) => btn?.behaviors?.[0]?.value?.op === "push-one"),
-  );
+/**
+ * 取面板里的任务行。
+ *
+ * 2026-12-04（`/pool` 报 400 修复）起：一行 = 一段任务文字（markdown）+ 紧跟着的「详情」按钮，
+ * 只占 2 个元素；旧结构是 column_set + 两列 + 三个按钮（共 7 个），整卡顶到卡片 2.0 的
+ * 200 元素硬上限就再也发不出去（`code 230099 · ErrCode 11310 · element exceeds the limit`）。
+ */
+function taskRowsOf(panel: any): Array<{ text: string; button: any }> {
+  const elements = panel.elements as any[];
+  const rows: Array<{ text: string; button: any }> = [];
+  elements.forEach((el, index) => {
+    if (el?.tag === "button" && el?.behaviors?.[0]?.value?.op === "task-detail") {
+      rows.push({ text: String(elements[index - 1]?.content ?? ""), button: el });
+    }
+  });
+  return rows;
 }
 
-/** 任务行右侧某个 op 的按钮（2026-12-03 起一行两个：详情 + 推进） */
-function rowButton(row: any, op: string): any {
-  return (row.columns[1].elements as any[]).find((btn: any) => btn?.behaviors?.[0]?.value?.op === op);
+/** 某条任务在面板里的那一行（按文字里的需求ID 找） */
+function taskRowOf(panel: any, id: string): { text: string; button: any } | undefined {
+  return taskRowsOf(panel).find((row) => row.text.includes(id));
+}
+
+/**
+ * 递归数卡片里所有带 `tag` 的元素。
+ * 飞书按元素个数卡 200 上限（不是字节数），2026-12-04 用真实 /pool 卡片直调接口复现时，
+ * 本函数数出 200 正好等于服务端拒发的阈值，所以可以用它当预算守卫。
+ */
+function countElements(node: any): number {
+  if (Array.isArray(node)) return node.reduce((sum, item) => sum + countElements(item), 0);
+  if (!node || typeof node !== "object") return 0;
+  let total = "tag" in node ? 1 : 0;
+  for (const value of Object.values(node)) total += countElements(value);
+  return total;
 }
 
 /** root 是 `<base>/知识库/需求池`，卡片回调只认工作区根，所以 cwd 取它上两级 */
@@ -79,39 +106,24 @@ test.after(() => {
   for (const dir of roots) rmSync(dir, { recursive: true, force: true });
 });
 
-test("TC-POOL-97 清单每行带「推进到版本」按钮，回调只认合法的任务ID", async () => {
+test("TC-POOL-97 清单每行一个「详情」按钮（回调带任务ID），行内不再重复推进/删除", async () => {
   const root = makePoolWithTasks(2);
   const card = await listPanel(root, parsePoolPanelActionValue({ op: "list" })!);
   const panel = panelOf(card);
   const rows = taskRowsOf(panel);
-  assert.equal(rows.length, 2, "每条任务一行按钮");
+  assert.equal(rows.length, 2, "每条任务一行");
   for (const row of rows) {
-    // 2026-12-03 补：每行三个按钮，详情 → 推进 → 删除（用户要求清单里就能删）
-    const buttons = row.columns[1].elements as any[];
-    assert.equal(buttons.length, 3, "任务行要有「详情」「推进」「删除」三个按钮");
-    assert.equal(buttons[0].text.content, "详情");
-    assert.equal(buttons[0].behaviors[0].value.op, "task-detail");
-    assert.equal(buttons[1].text.content, "推进");
-    assert.equal(buttons[1].behaviors[0].value.op, "push-one");
-    assert.equal(buttons[2].text.content, "删除");
-    assert.equal(buttons[2].behaviors[0].value.op, "task-delete-pick");
-    assert.ok(String(row.columns[0].elements[0].content).match(/^\d+\. R-/), "行首是序号 + 需求ID");
+    assert.ok(row.text.match(/^\d+\. R-/), "行首是序号 + 需求ID");
+    assert.equal(row.button.text.content, "详情");
+    assert.equal(row.button.behaviors[0].value.op, "task-detail");
   }
-  // 行上的按钮带任务ID，且ID 必须真存在于规划中（两个按钮带的是同一个 id）
+  // 按钮里带的任务ID 必须真存在于规划中
   const ids = readPoolTasks(root).map((t) => t.id);
-  assert.deepEqual(
-    rows.map((row) => rowButton(row, "push-one").behaviors[0].value.id).sort(),
-    [...ids].sort(),
-  );
-  assert.deepEqual(
-    rows.map((row) => rowButton(row, "task-detail").behaviors[0].value.id).sort(),
-    [...ids].sort(),
-  );
-  // 删除按钮带的也是同一个 id（点了要能进对应的确认页）
-  assert.deepEqual(
-    rows.map((row) => rowButton(row, "task-delete-pick").behaviors[0].value.id).sort(),
-    [...ids].sort(),
-  );
+  assert.deepEqual(rows.map((row) => row.button.behaviors[0].value.id).sort(), [...ids].sort());
+  // 行内不再直接推进/删除：这两个入口改到「详情」卡里点（`buildTaskDetailView` 已带这四个按钮）
+  const json = JSON.stringify(panel);
+  assert.equal(json.includes('"push-one"'), false, "行内不再直接推进");
+  assert.equal(json.includes('"task-delete-pick"'), false, "行内不再直接删除");
 
   // 回调解析：id 去空格后认；空 id 直接不认（否则会换出一张什么都没勾的推进卡）
   assert.deepEqual(parsePoolPanelActionValue({ op: "push-one", id: " R-1 " }), { op: "push-one", id: "R-1" });
@@ -176,9 +188,9 @@ test("TC-POOL-99 任务清单分页：每页 15 条、序号仍按全量清单�
   assert.equal(rows2.length, total - LIST_PAGE_SIZE);
   const all = readPoolTasks(root);
   for (const row of rows2) {
-    const id = rowButton(row, "push-one").behaviors[0].value.id;
+    const id = row.button.behaviors[0].value.id;
     const expected = `${all.findIndex((t) => t.id === id) + 1}.`;
-    assert.ok(String(row.columns[0].elements[0].content).startsWith(expected), "序号取全量清单位置");
+    assert.ok(row.text.startsWith(expected), "序号取全量清单位置");
   }
   // 任务行没有 behaviors，取按钮值时要过滤（否则读到 markdown 元素会抛错）
   const buttonValues = (panel2.elements as any[])
@@ -225,31 +237,18 @@ test("TC-POOL-129 已推进的任务也出现在「全部任务」里：标阶�
   const panel = panelOf(card);
   assert.equal(panel.header.title.content, "全部任务（2 条）", "已推进任务要算进总数");
 
-  // 已推进那行没有推进按钮，taskRowsOf 过滤不到，按文本里的需求ID找
-  const rowOf = (id: string): any =>
-    (panel.elements as any[]).find(
-      (el: any) =>
-        el.tag === "column_set" && String(el.columns?.[0]?.elements?.[0]?.content ?? "").includes(id),
-    );
-  const promotedRow = rowOf(moved.id);
+  // 已推进那行也有一行文字 + 一个「详情」按钮（和规划中一样只有 1 个按钮）
+  const promotedRow = taskRowOf(panel, moved.id);
   assert.ok(promotedRow, "加入任务池且已推进的需求必须在清单里");
-  const promotedText = String(promotedRow.columns[0].elements[0].content);
-  assert.ok(promotedText.includes("· 分析中"), `行里要标出阶段：${promotedText}`);
-  assert.ok(!/^\d+\. /.test(promotedText), "已推进任务不占命令序号");
-  assert.deepEqual(
-    (promotedRow.columns[1].elements as any[]).map((btn: any) => String(btn.text.content)),
-    ["详情"],
-    "已推进任务只留「详情」，不能推进/删除",
-  );
+  assert.ok(promotedRow.text.includes("· 分析中"), `行里要标出阶段：${promotedRow.text}`);
+  assert.ok(!/^\d+\. /.test(promotedRow.text), "已推进任务不占命令序号");
+  assert.equal(promotedRow.button.behaviors[0].value.op, "task-detail", "已推进任务只能点详情");
 
-  // 规划中那条不受影响：序号 1、三个按钮都在
+  // 规划中那条不受影响：序号 1，按钮同样是「详情」
   const planningId = readPoolTasks(root)[0].id;
-  const planningRow = rowOf(planningId);
-  assert.ok(String(planningRow.columns[0].elements[0].content).startsWith("1. "), "规划中仍从 1 开始编号");
-  assert.deepEqual(
-    (planningRow.columns[1].elements as any[]).map((btn: any) => String(btn.text.content)),
-    ["详情", "推进", "删除"],
-  );
+  const planningRow = taskRowOf(panel, planningId);
+  assert.ok(planningRow && planningRow.text.startsWith("1. "), "规划中仍从 1 开始编号");
+  assert.equal(planningRow.button.text.content, "详情");
 });
 
 test("TC-POOL-130 统计与任务集都算已推进任务，规划中单独列条数", async () => {
@@ -275,4 +274,34 @@ test("TC-POOL-130 统计与任务集都算已推进任务，规划中单独列�
   assert.ok(json.includes("v1.3.7（1 个任务）"), `集内条数要含已推进任务：${json.slice(0, 400)}`);
   const summary = String((card.body.elements as any[])[0].content ?? "");
   assert.ok(summary.includes("规划中 0 条"), `摘要要写出规划中条数：${summary}`);
+});
+
+test("TC-POOL-131 任务再多整卡也不越过卡片 2.0 的 200 元素上限（/pool 报 400 的回归守卫）", () => {
+  // 2026-12-04 线上 /pool 直接 400：整卡正好 200 个元素，飞书回
+  // code 230099 / ErrCode 11310 element exceeds the limit
+  const root = makePoolWithTasks(60);
+  const card = renderTaskListPanel(root, { cwd: workspaceOf(root) }) as any;
+  const total = countElements(card);
+  assert.ok(total < MAX_CARD_ELEMENTS, `整卡元素 ${total} 已达上限 ${MAX_CARD_ELEMENTS}，飞书会直接拒发`);
+  assert.ok(total <= MAX_CARD_ELEMENTS - 40, `余量太小（${total}/${MAX_CARD_ELEMENTS}），任务集一多就会再越线`);
+  // 压缩行元素不等于把所有任务塞进一页：清单仍按 LIST_PAGE_SIZE 分页
+  assert.equal(taskRowsOf(panelOf(card)).length, LIST_PAGE_SIZE, "清单仍每页 15 条");
+});
+
+test("TC-POOL-132 集内明细最多列 20 条，多出的给提示（同样防 200 元素越线）", () => {
+  const root = makePoolWithTasks(25);
+  const now = new Date("2026-12-04T01:00:00.000Z");
+  for (const task of readPoolTasks(root)) {
+    const joined = moveTaskToCollection(root, task.id, "大任务集", now);
+    assert.ok(joined.ok, joined.error);
+  }
+
+  const { view } = buildCollectionDetailView(root, "大任务集");
+  assert.ok(String(view.title).includes("25 条"), String(view.title));
+  const items = view.items as any[];
+  assert.equal(items.filter((item) => item.kind === "task").length, 20, "最多列 20 行");
+  assert.ok(
+    items.some((item) => item.kind === "text" && String(item.content).includes("另有 5 条未列出")),
+    JSON.stringify(items.filter((item) => item.kind === "text")),
+  );
 });

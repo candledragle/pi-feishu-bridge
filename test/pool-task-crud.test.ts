@@ -21,6 +21,7 @@ import {
   restorePoolTask,
 } from "../src/feishu/pool-task-crud.ts";
 import { buildDeleteConfirmView, buildCollectionDetailView, buildTaskDetailView, buildTrashView } from "../src/feishu/pool-task-views.ts";
+import { viewPanel } from "../src/feishu/pool-panel-ui.ts";
 import { buildTaskForm } from "../src/feishu/pool-task-forms.ts";
 import { ensureCollection } from "../src/feishu/collections.ts";
 import { parsePoolPanelActionValue } from "../src/feishu/pool-panel-card.ts";
@@ -218,11 +219,12 @@ test("TC-POOL-123 集内明细：跨阶段列出，行内只有「详情」按�
   const items = view.items as any[];
   const taskRows = items.filter((item) => item.kind === "task");
   assert.equal(taskRows.length, 2, "规划中与已推进都要列出来");
-  assert.ok(taskRows.every((item) => item.showPush === false), "已推进的任务不能从面板推进");
   assert.ok(String(view.title).includes("2 条"));
-  // 渲染后每行只有一个按钮（详情）
-  const row = taskRows[0];
-  assert.equal(row.showPush, false);
+  // 渲染后每行只有一个「详情」按钮：推进/删除都在详情卡里，行里不再重复（卡片 200 元素上限）
+  const elements = (viewPanel(view) as any).elements as any[];
+  const buttons = elements.filter((el: any) => el.tag === "button");
+  assert.equal(buttons.length, 2, "两条任务各一个按钮");
+  assert.ok(buttons.every((btn: any) => btn.behaviors[0].value.op === "task-detail"));
 
   const empty = buildCollectionDetailView(root, "没这个集");
   assert.ok(String(empty.view.content).includes("没有任务"));

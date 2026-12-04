@@ -68,18 +68,28 @@ export function buildTaskDetailView(
   return { ok: true, view: { title: `任务详情 · ${detail.id}`, content: body, items } };
 }
 
+/** 集内明细最多列几行：一行占 2 个元素（文字 + 详情按钮），卡片 200 元素硬上限，留余量给其他面板 */
+const MAX_COLLECTION_ROWS = 20;
+
 /** 集内任务明细：含已推进的任务（集是跨阶段的分组），行内只给「详情」，不给推进 */
 export function buildCollectionDetailView(poolRoot: string, name: string): { view: PoolPanelView } {
   const tasks = allStageTasks(poolRoot).filter((task) => task.collection === name);
   if (tasks.length === 0) {
     return { view: { title: `任务集 · ${name}（0 条）`, content: `任务集「${name}」下没有任务。` } };
   }
-  const items: PoolPanelViewItem[] = tasks.map((task, index) => ({
+  const shown = tasks.slice(0, MAX_COLLECTION_ROWS);
+  const items: PoolPanelViewItem[] = shown.map((task, index) => ({
     kind: "task",
     id: task.id,
     text: `${index + 1}. ${task.id}\n${task.name} · ${kindLabel(task.stage)} · ${task.pool || "—"}`,
-    showPush: false,
   }));
+  if (tasks.length > shown.length) {
+    // 不列全不是懒：一张卡超过 200 个元素飞书直接拒发，剩下的是要看用命令
+    items.push({
+      kind: "text",
+      content: `…… 另有 ${tasks.length - shown.length} 条未列出（卡片元素有上限），用 /pool 看全部任务。`,
+    });
+  }
   return { view: { title: `任务集 · ${name}（${tasks.length} 条）`, content: "", items } };
 }
 

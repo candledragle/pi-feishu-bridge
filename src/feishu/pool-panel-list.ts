@@ -21,8 +21,9 @@ import {
 import type { PoolPanelPage, PoolPanelStats, PoolPanelView, PoolPanelViewItem } from "./pool-panel-types.ts";
 
 /**
- * 任务清单每页条数：卡片 2.0 单卡上限 200 个元素，一行任务占 5 个（行容器 + 两列 + 文本 + 按钮），
- * 一页 15 行 75 个，加上统计/提示/翻页与返回按钮仍宽裕。
+ * 任务清单每页条数：一行任务只占 2 个元素（行文字 + 「详情」按钮），
+ * 15 行 = 30 个元素，加上统计/提示/翻页与一级分类面板仍远低于卡片 2.0 的 200 元素硬上限
+ * （2026-12-04 之前一行占 7 个，整卡顶到 200 就发不出去，`/pool` 报 400）。
  */
 export const LIST_PAGE_SIZE = 15;
 
@@ -93,8 +94,6 @@ export function buildTaskListView(
         kind: "task",
         id: task.id,
         text: taskRowText(planningIndex >= 0 ? planningIndex + 1 : undefined, task, !options.pool),
-        // 已推进的任务不能从清单直接推进或删除（CRUD 层会拒绝），行里只留「详情」
-        showPush: task.stage === PLANNING_STAGE_DIR,
       });
     }
   }

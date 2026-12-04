@@ -122,17 +122,25 @@ export type PoolPanelAction =
 /**
  * 结果区里的一块内容：
  * - `text`：一段 markdown（分组标题 / 分页提示 / 空清单提示）
- * - `task`：一行任务，右边带「推进到版本」快捷按钮
+ * - `task`：一行任务，下面跟一个「详情」按钮（按钮里带任务ID）
  * - `buttons`：一排按钮（清单翻页）
  *
  * 为什么不用一大段 markdown：markdown 里塞不了按钮，而清单的诉求正是「每条任务一个按钮」
  * （2026-12-03 用户要求）。
+ * 为什么一行只给一个按钮：卡片 2.0 单卡元素上限 200（超了 400 / ErrCode 11310），
+ * 多按钮的行把整卡顶爆过（2026-12-04），推进与删除改到「详情」卡里点。
  */
 export type PoolPanelViewItem =
   | { kind: "text"; content: string }
-  /** showPush=false 时只留「详情」按钮：已推进的任务不能从面板推进，避免点了报错 */
-  | { kind: "task"; id: string; text: string; buttonLabel?: string; showPush?: boolean }
+  | { kind: "task"; id: string; text: string }
   | { kind: "buttons"; buttons: Array<{ label: string; action: Record<string, unknown> }> };
+
+/**
+ * 飞书卡片 2.0 单卡元素数量硬上限。
+ * 超限的报错原文：`code 230099 · Failed to create card content, ext=ErrCode: 11310;
+ * ErrMsg: element exceeds the limit`（2026-12-04 用真实 /pool 卡片值调接口复现）。
+ */
+export const MAX_CARD_ELEMENTS = 200;
 
 /**
  * 面板里的一块结果区（点按钮后就地展示，不再单独发一条消息）。
