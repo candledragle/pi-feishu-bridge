@@ -30,10 +30,18 @@ export function poolOfStage(pool: string, stage: string): string {
   return stage === PLANNING_STAGE_DIR ? pool || UNASSIGNED_POOL : "";
 }
 
-/** 详情页 / 删除确认页用的池文案：规划中给池名，已推进给「—」并说明退回落点 */
+/**
+ * 详情页 / 删除确认页用的池文案：规划中给池名，已推进给「—」并说明退回落点。
+ * 2026-12-06 起已推进任务的 pool 字段已清空（`.pi/scripts/cleanup_promoted_pool.py`），
+ * 这时不能显示「退回落点：未入池」（读起来像 bug），要直说退回时需重新选池。
+ */
 export function poolDetailLabel(pool: string, stage: string): string {
   if (stage === PLANNING_STAGE_DIR) return pool || UNASSIGNED_POOL;
-  return `—（已推进，池只在退回规划中时生效；退回落点：${pool || UNASSIGNED_POOL}）`;
+  // 注意：上层读 manifest 时会把空 pool 兜底成「未入池」，这里要一并当「没有池」
+  if (!pool || pool === UNASSIGNED_POOL) {
+    return "—（已推进，不属于任何池；退回规划中时需要重新选池）";
+  }
+  return `—（已推进，池只在退回规划中时生效；退回落点：${pool}）`;
 }
 
 /** 紧凑列表（任务集详情、清单行）用的池文案：已推进一律「—」 */

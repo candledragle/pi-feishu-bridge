@@ -431,6 +431,13 @@ test("TC-POOL-166 池只对规划中任务显示：已推进不再显示裸池�
   const confirm = buildDeleteConfirmView(root, base, "R-20261201-已推进池");
   assert.ok(confirm.view!.content.includes("退回规划中"), confirm.view!.content);
 
+  // 池字段已被清空的已推进任务（2026-12-06 收尾迁移后的常态）：不能显示「退回落点：未入池」
+  addPromotedTask(root, "R-20261201-已推进无池", "测试中", { pool: "" });
+  const noPoolBody = buildTaskDetailView(root, base, "R-20261201-已推进无池").view!.content;
+  assert.ok(noPoolBody.includes("不属于任何池"), noPoolBody);
+  assert.ok(noPoolBody.includes("退回规划中时需要重新选池"), noPoolBody);
+  assert.ok(!noPoolBody.includes("退回落点：未入池"), noPoolBody);
+
   // 集内明细行：规划中给池名，已推进给「—」
   const { view } = buildCollectionDetailView(root, "池口径集");
   const rows = (view.items as any[]).filter((item) => item.kind === "task");
