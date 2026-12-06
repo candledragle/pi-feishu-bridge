@@ -424,3 +424,33 @@ test("TC-POOL-141d 自然语言建任务：版本已关闭时只提示，不建�
   const analyzeDir = join(pool, "分析中");
   assert.equal(existsSync(analyzeDir) ? readdirSync(analyzeDir).length : 0, 0, "不该推进到分析中");
 });
+
+test("TC-POOL-150 分析中退回未归集：两字段清空、群保留、发移出说明", async () => {
+  const { root, pool } = makeWorkspace();
+  const dir = addTask(pool, "分析中", {
+    id: "R-20261206-i",
+    name: "壬",
+    stage: "分析中",
+    collection: "v1.3.7",
+    version: "v1.3.7",
+    group_chat_id: "oc_i",
+  });
+  const calls: Call[] = [];
+  const result = await applyCollectionAssignment({
+    transport: makeTransport(calls),
+    cwd: root,
+    taskRef: "R-20261206-i",
+    collection: "",
+  });
+  assert.equal(result.ok, true, result.lines.join("\n"));
+  const kept = readManifest(dir);
+  assert.equal(kept.version, "");
+  assert.equal(kept.collection, "");
+  assert.equal(kept.stage, "分析中", "退集不该改阶段");
+  assert.equal(kept.group_chat_id, "oc_i", "群要保留，历史消息是凭证");
+  assert.ok(
+    callUrls(calls).some((url) => url.endsWith("/open-apis/im/v1/messages")),
+    `要发移出说明：${callUrls(calls).join(",")}`,
+  );
+  assert.ok(result.lines.join("\n").includes("现在是未归集"), result.lines.join("|"));
+});
