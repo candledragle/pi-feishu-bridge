@@ -61,10 +61,7 @@ export const FEISHU_SLASH_COMMANDS: SlashCommandSpec[] = [
   { command: "req-dev", zh: "需求清单：开发中的需求（仅私聊）", en: "Requirements in development (DM only)" },
   { command: "req-test", zh: "需求清单：测试中的需求（仅私聊）", en: "Requirements in testing (DM only)" },
   { command: "req-release", zh: "需求清单：待发布的需求（仅私聊）", en: "Requirements pending release (DM only)" },
-  { command: "req-p0", zh: "P0 级进行中需求清单（仅私聊）", en: "P0 requirements in progress (DM only)" },
-  { command: "req-p1", zh: "P1 级进行中需求清单（仅私聊）", en: "P1 requirements in progress (DM only)" },
-  { command: "req-p2", zh: "P2 级进行中需求清单（仅私聊）", en: "P2 requirements in progress (DM only)" },
-  { command: "req-p3", zh: "P3 级进行中需求清单（仅私聊）", en: "P3 requirements in progress (DM only)" },
+  // `/req-p0`~`/req-p3` 随「去掉优先级功能」一起下架（2026-12-06），已进 RETIRED 名单由同步主动 DELETE
   { command: "req-by", zh: "按提出人查进行中需求：/req-by <姓名>（仅私聊）", en: "Requirements by requester: /req-by <name> (DM only)" },
   // --- 任务池（临时池 / 版本池 / 任务集 / 版本 / 阶段 @ 人）---
   // 2026-12-03 用户要求：任务池相关的斜杠命令只保留 /pool，其余 20 条全部并入
@@ -75,7 +72,8 @@ export const FEISHU_SLASH_COMMANDS: SlashCommandSpec[] = [
 ];
 
 /**
- * 已并入 /pool 面板、需要从飞书平台清退的旧指令（2026-12-03）。
+ * 需要从飞书平台清退的旧指令：已并入 /pool 面板的 20 条（2026-12-03），
+ * 加上随「去掉优先级功能」下架的 `/req-p0`~`/req-p3` 四条（2026-12-06）。
  *
  * 为什么必须有这张表：同步只做「缺的创建、描述变了的更新」，不会删除平台上已有的
  * 指令；不主动 DELETE，用户敲 `/` 仍会看到一堆已下架的命令（客户端缓存约 3 分钟）。
@@ -102,6 +100,11 @@ export const RETIRED_SLASH_COMMANDS: ReadonlyArray<string> = [
   "collection-delete",
   "collection-move",
   "task-move",
+  // 优先级功能已删除（2026-12-06）：不 DELETE 的话用户敲 `/` 仍能看到四条 P0~P3 命令
+  "req-p0",
+  "req-p1",
+  "req-p2",
+  "req-p3",
 ];
 
 const API_PATH = "/open-apis/application/v7/app_slash_commands";

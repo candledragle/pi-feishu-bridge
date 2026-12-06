@@ -213,7 +213,7 @@ export function parseBotCommand(text: string): BotCommand | undefined {
   if (workspaceMatch) {
     return { name: "workspace", path: workspaceMatch[1]?.trim() };
   }
-  // 需求清单：/req-analysis、/req-dev、/req-test、/req-release、/req-p0~p3、/req-by <姓名>
+  // 需求清单：/req-analysis、/req-dev、/req-test、/req-release、/req-by <姓名>（/req-p0~p3 已随优先级功能删除）
   const requirementList = parseRequirementListCommand(trimmed);
   if (requirementList) return { name: "requirement-list", query: requirementList };
   // 任务池：/pool-new、/pool-temp、/pool-version、/pool-push、/pool-move、/version-list
