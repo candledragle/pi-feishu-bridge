@@ -45,6 +45,40 @@ export function buildAnnouncementText(need: { id: string; name: string; desc?: s
   ].join("\n");
 }
 
+/**
+ * 非版本号任务集的群名 = `任务集名-需求ID`（2026-12-06 用户口径）。
+ *
+ * 为什么不复用 `buildGroupName`：那边对任何非 `v` 开头的名字都会强加 `v` 前缀（版本口径），
+ * 拿集名进去会造出「v水果机优化-R-xxx」这种怪名字；集名是业务词，不该有版本前缀。
+ */
+export function buildCollectionGroupName(collection: string, need: { id: string; name: string }): string {
+  const prefix = collection.trim();
+  const tail = need.name && !need.id.includes(need.name) ? `${need.id}-${need.name}` : need.id;
+  const name = prefix ? `${prefix}-${tail}` : tail;
+  return name.length > MAX_GROUP_NAME ? name.slice(0, MAX_GROUP_NAME) : name;
+}
+
+/**
+ * 非版本集建群的首条消息：只说明「进了哪个任务集、下一步做什么」。
+ * 不能复用 `buildAnnouncementText` —— 那句「需求已排进版本」在普通集里是假话。
+ */
+export function buildCollectionAnnouncementText(
+  need: { id: string; name: string; desc?: string },
+  collection: string,
+): string {
+  const desc = (need.desc || "").trim();
+  return [
+    "【任务集】相关同事请进群跟进：",
+    `任务集：${collection}`,
+    `需求：${need.name}（${need.id}）`,
+    "【需求背景】",
+    desc || "（需求描述待补充，先把背景补在群里）",
+    "【要做的事】",
+    "1. 先在这个群把需求背景与验收口径补齐",
+    "2. 推进到分析中/开发中的阶段播报会由机器人继续发到本群",
+  ].join("\n");
+}
+
 // 注意：本仓 tsconfig 的 strict=false，不能用布尔判别式联合（窄化不生效），一律用可选字段
 export type GroupProvisionResult = { ok: boolean; chatId?: string; error?: string };
 

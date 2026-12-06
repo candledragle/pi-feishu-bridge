@@ -297,7 +297,7 @@ test("TC-POOL-154 任务只在「已发生产」目录：拒绝改归属、不�
   assert.ok(result.lines.join("").includes("已上线"), result.lines.join("|"));
 });
 
-test("TC-POOL-141 草稿入池：版本集走同一条编排建群推进，非版本集只建规划中任务", async () => {
+test("TC-POOL-141 草稿入池：版本集建群推进，非版本集建规划中任务并随集建群", async () => {
   const { root, pool } = makeWorkspace();
   mkdirSync(join(pool, "规划中"), { recursive: true });
   const draftDir = join(root, ".pi", "feishu");
@@ -331,7 +331,7 @@ test("TC-POOL-141 草稿入池：版本集走同一条编排建群推进，非�
   // 落库成功要立刻删草稿，否则下次 /pool-add 会重复入池
   assert.equal(existsSync(join(draftDir, "pool-draft.json")), false);
 
-  // ② 非版本集：只建规划中任务，不建群
+  // ② 非版本集：建规划中任务，并随集建群（2026-12-06 口径变更：没有群也要建群）
   writeFileSync(
     join(draftDir, "pool-draft.json"),
     `${JSON.stringify({ title: "草稿任务二", desc: "第二个草稿" }, null, 2)}\n`,
@@ -345,10 +345,17 @@ test("TC-POOL-141 草稿入池：版本集走同一条编排建群推进，非�
     transport: transport2,
     cwd: root,
   });
-  assert.equal(callUrls(calls2).includes("/open-apis/im/v1/chats"), false, "普通任务集不该建群");
+  const creates2 = calls2.filter((call) => call.url === "/open-apis/im/v1/chats" && call.method === "POST");
+  assert.equal(creates2.length, 1, `普通任务集也要建群且只建一次：${JSON.stringify(callUrls(calls2))}`);
+  assert.ok(
+    String((creates2[0]?.data as { name?: string } | undefined)?.name ?? "").startsWith("线上问题-"),
+    `群名要带集名：${JSON.stringify(creates2[0]?.data)}`,
+  );
   const planned = readdirSync(join(pool, "规划中"));
   assert.equal(planned.length, 1, `应当只在规划中建一条：${planned.join(",")}`);
-  assert.equal(readManifest(join(pool, "规划中", planned[0])).collection, "线上问题");
+  const plannedManifest = readManifest(join(pool, "规划中", planned[0]));
+  assert.equal(plannedManifest.collection, "线上问题");
+  assert.equal(plannedManifest.group_chat_id, "oc_new_group");
 });
 
 /** nl-new 卡片：value 带会话与工作区，表单字段平铺 */

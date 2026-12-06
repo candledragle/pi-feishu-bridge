@@ -16,6 +16,7 @@ import { ensureCollection } from "./collections.ts";
 import { isVersionCollection, planCollectionMove } from "./collection-version.ts";
 import { debugLog } from "./debug.ts";
 import { buildGroupName, renameGroup, sendGroupAnnouncement } from "./group-provision.ts";
+import { ensureCollectionGroup } from "./collection-group.ts";
 import { provisionGroupsFor } from "./provision-groups.ts";
 import { reassignTaskVersion } from "./pool-task-crud.ts";
 import {
@@ -118,6 +119,19 @@ export async function applyCollectionAssignment(input: {
       if (!ensured.ok) return { ok: false, lines: [`建任务集失败：${ensured.error ?? "未知原因"}`] };
       writeFields(dir, { collection: collectionName }, now);
       lines.push(collectionName ? `已把 ${id} 归到任务集「${collectionName}」。` : `已把 ${id} 退回未归集。`);
+      // 非版本集也要有群（2026-12-06 用户口径）：原本没群就随集建群，群名「任务集名-需求ID」
+      if (collectionName) {
+        const grouped = await ensureCollectionGroup({
+          transport,
+          cwd,
+          id,
+          collection: collectionName,
+          stage,
+          operatorOpenId: input.operatorOpenId,
+          includeEveryone: input.includeEveryone,
+        });
+        if (grouped.line) lines.push(grouped.line);
+      }
       debugLog("feishu.collection.assigned_plain", { id, collection: targetName });
       return { ok: true, lines };
     }
@@ -130,6 +144,19 @@ export async function applyCollectionAssignment(input: {
       );
       const note = await announce(transport, dir, id, `需求 ${id} 已移出任务集（原版本 ${plan.fromVersion}），本群保留作历史记录。`);
       if (note) lines.push(note);
+      // 移出后归到普通集且原本没有群：同样要建群（与 plain 分支同口径）
+      if (collectionName) {
+        const grouped = await ensureCollectionGroup({
+          transport,
+          cwd,
+          id,
+          collection: collectionName,
+          stage,
+          operatorOpenId: input.operatorOpenId,
+          includeEveryone: input.includeEveryone,
+        });
+        if (grouped.line) lines.push(grouped.line);
+      }
       debugLog("feishu.collection.assigned_leave", { id, from: plan.fromVersion, collection: collectionName });
       return { ok: true, lines };
     }

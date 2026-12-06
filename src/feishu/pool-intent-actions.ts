@@ -12,6 +12,7 @@ import { readPoolIntentForm } from "./nl-pool-intent.ts";
 import { parseDraftIntakeValue } from "./pool-cards.ts";
 import { createPlannedTask, poolRootOf, promoteToVersion } from "./requirement-pool.ts";
 import { applyCollectionAssignment } from "./collection-provision.ts";
+import { ensureCollectionGroup } from "./collection-group.ts";
 import { isVersionCollection } from "./collection-version.ts";
 import { clearPoolDraft, readPoolDraft } from "./pool-draft.ts";
 import { provisionGroupsFor } from "./provision-groups.ts";
@@ -82,6 +83,18 @@ export async function handleDraftAddCard({ action, transport, cwd }: CardInput):
     });
     lines.push(...assigned.lines);
   } else {
+    // 非版本集：任务集已随建库写进 manifest，没群就按「集名-需求ID」建一个（2026-12-06 用户口径）
+    const grouped = draftAction.collection
+      ? await ensureCollectionGroup({
+          transport,
+          cwd: draftCwd,
+          id: created.id,
+          collection: draftAction.collection,
+          stage: "规划中",
+          operatorOpenId: action.operatorOpenId,
+        })
+      : undefined;
+    if (grouped?.line) lines.push(grouped.line);
     lines.push("状态：规划中（/pool-push <序号> <版本号> 推进到版本）");
   }
   await transport.sendText(action.chatId, lines.join("\n"));
@@ -176,8 +189,20 @@ export async function handleNlNewCard({ action, transport, cwd }: CardInput): Pr
       }
       for (const fail of result.failed) lines.push(`✗ ${fail.id}：${fail.error}`);
     }
+  } else if (intent.collection) {
+    // 非版本集：不再要求「先推进到版本才能拉群」——没有群就随集建群
+    const grouped = await ensureCollectionGroup({
+      transport,
+      cwd: workCwd,
+      id: created.id,
+      collection: intent.collection,
+      stage: "规划中",
+      operatorOpenId: action.operatorOpenId,
+      includeEveryone: nlValue?.session !== "group",
+    });
+    if (grouped.line) lines.push(grouped.line);
   } else if (intent.wantGroup) {
-    lines.push("要拉群得先推进到某个版本：选一个版本重新提交，或建完后用 /pool-push 推进。");
+    lines.push("要拉群得先选一个任务集，或推进到某个版本再提交。");
   }
   await transport.sendText(action.chatId, lines.join("\n"));
   debugLog("feishu.pool.nl_new", {
