@@ -59,8 +59,8 @@ function panelOf(card: any): any {
  * 取面板里的任务行。
  *
  * 2026-12-04（黄智样要求「删除/推进到版本按钮跟标题同一行」）起：一行 = `column_set` 两列，
- * 左列是任务文字（markdown），右列与它**同一行**放操作按钮（规划中三只：详情/推进到版本/删除，
- * 已推进一只：详情）。这个结构一行 7 个元素，所以每页条数由 `LIST_PAGE_SIZE` 压死（7 条），
+ * 左列是任务文字（markdown），右列与它**同一行**放操作按钮（规划中四只：详情/推进到版本/移入任务集/删除，
+ * 已推进：详情 + 分析中、开发中还有移入任务集）。这个结构一行 8 个元素，所以每页条数由 `LIST_PAGE_SIZE` 压死（7 条），
  * 否则会顶穿卡片 2.0 的 200 元素硬上限（`code 230099 · ErrCode 11310`）。
  */
 function taskRowsOf(panel: any): Array<{ text: string; buttons: any[] }> {
@@ -111,7 +111,7 @@ test.after(() => {
   for (const dir of roots) rmSync(dir, { recursive: true, force: true });
 });
 
-test("TC-POOL-97 清单每行标题同一行给三个按钮（详情/推进到版本/删除）", async () => {
+test("TC-POOL-97 清单每行标题同一行给四个按钮（详情/推进/移入任务集/删除）", async () => {
   const root = makePoolWithTasks(2);
   const card = await listPanel(root, parsePoolPanelActionValue({ op: "list" })!);
   const panel = panelOf(card);
@@ -121,12 +121,12 @@ test("TC-POOL-97 清单每行标题同一行给三个按钮（详情/推进到�
     assert.ok(row.text.match(/^\d+\. R-/), "行首是序号 + 需求ID");
     assert.deepEqual(
       row.buttons.map((btn) => btn.text.content),
-      ["详情", "推进到版本", "删除"],
-      "按钮与标题同一行，且顺序固定",
+      ["详情", "推进到版本", "移入任务集", "删除"],
+      "按钮与标题同一行，且顺序固定（2026-12-06 起加「移入任务集」）",
     );
     assert.deepEqual(
       row.buttons.map((btn) => btn.behaviors[0].value.op),
-      ["task-detail", "push-one", "task-delete-pick"],
+      ["task-detail", "push-one", "form", "task-delete-pick"],
     );
   }
   // 按钮里带的任务ID 必须真存在于规划中
@@ -245,24 +245,25 @@ test("TC-POOL-129 已推进的任务也出现在「全部任务」里：标阶�
   const panel = panelOf(card);
   assert.equal(panel.header.title.content, "全部任务（2 条）", "已推进任务要算进总数");
 
-  // 已推进那行同样标题与按钮同一行，但只能点详情（不能推进、也不在清单里一键删）
+  // 已推进那行同样标题与按钮同一行：不摆推进/删除，但分析中可「移入任务集」
   const promotedRow = taskRowOf(panel, moved.id);
   assert.ok(promotedRow, "加入任务池且已推进的需求必须在清单里");
   assert.ok(promotedRow.text.includes("· 分析中"), `行里要标出阶段：${promotedRow.text}`);
   assert.ok(!/^\d+\. /.test(promotedRow.text), "已推进任务不占命令序号");
   assert.deepEqual(
     promotedRow.buttons.map((btn) => btn.behaviors[0].value.op),
-    ["task-detail"],
-    "已推进任务只能点详情",
+    ["task-detail", "form"],
+    "已推进任务（分析中）可看详情、可移入任务集，不能再推进/删除",
   );
 
-  // 规划中那条不受影响：序号 1，三个按钮齐全
+  // 规划中那条不受影响：序号 1，四个按钮齐全
   const planningId = readPoolTasks(root)[0].id;
   const planningRow = taskRowOf(panel, planningId);
   assert.ok(planningRow && planningRow.text.startsWith("1. "), "规划中仍从 1 开始编号");
-  assert.equal(planningRow!.buttons[0].text.content, "详情");
-  assert.equal(planningRow!.buttons[1].text.content, "推进到版本");
-  assert.equal(planningRow!.buttons[2].text.content, "删除");
+  assert.deepEqual(
+    planningRow!.buttons.map((btn) => btn.text.content),
+    ["详情", "推进到版本", "移入任务集", "删除"],
+  );
 });
 
 test("TC-POOL-130 统计与任务集都算已推进任务，规划中单独列条数", async () => {
@@ -302,7 +303,7 @@ test("TC-POOL-131 任务再多整卡也不越过卡片 2.0 的 200 元素上限�
   assert.equal(taskRowsOf(panelOf(card)).length, LIST_PAGE_SIZE, `清单仍每页 ${LIST_PAGE_SIZE} 条`);
 });
 
-test("TC-POOL-132 集内明细最多列 7 条，多出的给提示（同样防 200 元素越线）", () => {
+test("TC-POOL-132 集内明细最多列 5 条，多出的给提示（同样防 200 元素越线）", () => {
   const root = makePoolWithTasks(25);
   const now = new Date("2026-12-04T01:00:00.000Z");
   for (const task of readPoolTasks(root)) {
@@ -314,14 +315,14 @@ test("TC-POOL-132 集内明细最多列 7 条，多出的给提示（同样防 2
   assert.ok(String(view.title).includes("25 条"), String(view.title));
   const items = view.items as any[];
   const rows = items.filter((item) => item.kind === "task");
-  assert.equal(rows.length, 7, "最多列 7 行");
+  assert.equal(rows.length, 5, "最多列 5 行");
   assert.deepEqual(
     (rows[0].buttons as any[]).map((btn) => btn.label),
-    ["详情", "推进到版本", "删除"],
-    "集内行也要能在标题同一行推进/删除",
+    ["详情", "推进到版本", "移入任务集", "删除"],
+    "集内行也要能在标题同一行推进/移集/删除",
   );
   assert.ok(
-    items.some((item) => item.kind === "text" && String(item.content).includes("另有 18 条未列出")),
+    items.some((item) => item.kind === "text" && String(item.content).includes("另有 20 条未列出")),
     JSON.stringify(items.filter((item) => item.kind === "text")),
   );
 });

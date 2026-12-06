@@ -151,9 +151,11 @@ export function buildArgFormElements(
 
   switch (kind) {
     case "task-move": {
-      // 只有归集表单要把「已推进且已归集」的任务列出来（换版本集/换集是它的主用途）；
-      // 换池与改描述只改字段、不涉及版本，仍只列规划中，否则文案与选项自相矛盾。
-      const assignable = data.promoted.filter((item) => item.collection);
+      // 归集表单列出「全部已推进任务」（含未归集）：2026-12-06 黄智样要求「所有任务都能移到另一个任务集」，
+      // 未归集的已推进任务此前在归集下拉里根本选不到。换池与改描述只改字段、不涉及版本，仍只列规划中。
+      // 测试中/待发布改归属会让版本台账漏项：提交侧 moveTaskToCollection 与 applyCollectionAssignment 都会拒，
+      // 行内也不给他们摆这个按钮（同一道门禁），表单本身不摆死路。
+      const assignable = data.promoted;
       const options = taskOptions(data.planning, assignable);
       if (options.length === 0) return undefined;
       select = withPreset(

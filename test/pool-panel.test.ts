@@ -444,7 +444,7 @@ test("TC-POOL-40 面板回调就地刷新：建任务/看清单都返回面板�
     (el: any) => el.tag === "collapsible_panel" && el.element_id === "pool_panel_view",
   );
   assert.ok(panel, "清单必须放在折叠面板里");
-  // 2026-12-04 起清单是「标题占左列、操作按钮同一行放右列」：详情/推进到版本/删除
+  // 2026-12-04 起清单是「标题占左列、操作按钮同一行放右列」：详情/推进/移入任务集/删除
   const taskRow = (panel.elements as any[]).find(
     (el: any) => el.tag === "column_set" && el.columns?.[0]?.elements?.[0]?.tag === "markdown",
   );
@@ -452,7 +452,7 @@ test("TC-POOL-40 面板回调就地刷新：建任务/看清单都返回面板�
   const rowButtons = taskRow.columns[1].elements as any[];
   assert.deepEqual(
     rowButtons.map((btn: any) => btn.behaviors[0].value.op),
-    ["task-detail", "push-one", "task-delete-pick"],
+    ["task-detail", "push-one", "form", "task-delete-pick"],
   );
   assert.ok(String(panel.header.title.content).includes("全部任务"));
 

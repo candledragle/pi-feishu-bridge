@@ -68,10 +68,11 @@ function markdownItem(content: string): Record<string, unknown> {
  * 按钮回到行内。但飞书卡片 2.0 单卡**元素**上限 200，超了直接拒发
  * （`code 230099 · ErrCode 11310 · element exceeds the limit`）。这个行结构
  * （column_set + 两列 + 文字 + 3 个按钮）一行 7 个元素，所以每页条数由
- * `LIST_PAGE_SIZE` / `MAX_COLLECTION_ROWS` 压死（7 条/页），保证整卡留出余量。
+ * `LIST_PAGE_SIZE` / `MAX_COLLECTION_ROWS` 压死（5 条/页），保证整卡留出余量。
  */
 function taskItemRow(item: Extract<PoolPanelViewItem, { kind: "task" }>): Record<string, unknown> {
-  const buttons = item.buttons ?? taskRowButtons(item.id, false);
+  // 兜底按钮：调用方没给 stage，只回退成「详情」（移集/推进/删除要按阶段判定，不能瞎给）
+  const buttons = item.buttons ?? taskRowButtons(item.id, "");
   return {
     tag: "column_set",
     flex_mode: "none",

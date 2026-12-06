@@ -4,7 +4,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -179,4 +179,47 @@ test("TC-POOL-24 runPoolCommand 串起来：建集 → 归集 → 集下任务�
   assert.ok(moved.includes("下的 1 个任务移到版本池"), moved);
   const listed = runPoolCommand(base, { kind: "collection-list" });
   assert.ok(listed.includes("线上问题"), listed);
+});
+
+/** 手工造一条已推进的任务目录（不需要跑完整推进流程） */
+function addPromotedInline(root: string, id: string, stage: string, extra: Record<string, unknown> = {}): string {
+  const dir = join(root, stage, id);
+  mkdirSync(dir, { recursive: true });
+  const manifest = {
+    id,
+    name: "已推进任务",
+    stage,
+    pool: "版本池",
+    collection: "",
+    version: "1.3.7",
+    created_at: "2026-12-01T00:00:00.000Z",
+    ...extra,
+  };
+  writeFileSync(join(dir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+  return dir;
+}
+
+test("TC-POOL-160 已推进任务也能移任务集；测试中/待发布按同一道门禁拒绝", () => {
+  const root = makePool();
+
+  // 分析中：已推进但还没归集的任务，此前归集下拉里根本选不到，现在能直接入集
+  const analysisDir = addPromotedInline(root, "R-20261206-分析中", "分析中");
+  const joined = moveTaskToCollection(root, "R-20261206-分析中", "灰度集", NOW);
+  assert.equal(joined.ok, true, joined.error);
+  assert.equal(joined.createdCollection, true, "集不存在时要顺带建出来");
+  const manifest = JSON.parse(readFileSync(join(analysisDir, "manifest.json"), "utf8"));
+  assert.equal(manifest.collection, "灰度集");
+  assert.equal(manifest.stage, "分析中", "改集不许动阶段");
+
+  // 开发中：同样放行
+  addPromotedInline(root, "R-20261206-开发中", "开发中");
+  assert.equal(moveTaskToCollection(root, "R-20261206-开发中", "灰度集", NOW).ok, true);
+
+  // 测试中/待发布：改集会让版本台账漏项，直接拒绝并给出退路
+  for (const stage of ["测试中", "待发布"]) {
+    addPromotedInline(root, `R-20261206-${stage}`, stage, { collection: "v1.3.7" });
+    const rejected = moveTaskToCollection(root, `R-20261206-${stage}`, "灰度集", NOW);
+    assert.equal(rejected.ok, false, `${stage} 不该允许改集`);
+    assert.match(String(rejected.error), /撤销推进/, `要告诉用户怎么退：${rejected.error}`);
+  }
 });

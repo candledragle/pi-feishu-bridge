@@ -63,7 +63,8 @@ export function readArgFormData(root: string): ArgFormData {
       id: task.id,
       name: task.name,
       stage: task.dir.split("/").slice(-2)[0] ?? "",
-      // 换版本集只针对已归集任务：表单据此过滤候选（空集任务没有可改的归属）
+      // 已推进任务一律带上 collection（可能是空串）：归集下拉据此列出「全部已推进任务」，
+      // 未归集的也能在这里归集（2026-12-06 黄智样：所有任务都要能移到另一个任务集）。
       collection: task.collection,
     })),
     collections: readCollections(root).map((item) => ({ name: item.name })),

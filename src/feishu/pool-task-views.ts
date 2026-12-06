@@ -91,11 +91,11 @@ export function buildTaskDetailView(
 /**
  * 集内明细最多列几行。
  *
- * 2026-12-04 黄智样要求「任务集里的任务也要能删/推进到版本，且按钮跟标题同一行」：
- * 行结构回到 7 元素，加上其余三个页面的固定开销（约 100），10 行实测整卡 207 会被飞书拒发，
- * 因此降到 7 行并保留「另有 N 条未列出」提示。
+ * 2026-12-04 黄智样要求「任务集里的任务也要能删/推进到版本，且按钮跟标题同一行」，
+ * 2026-12-06 行内又多一个「移入任务集」，一行变 8 元素；与任务清单页同一把尺子，
+ * 每页降到 5 行（整卡约 175，飞书 200 元素硬上限留足余量），并保留「另有 N 条未列出」提示。
  */
-const MAX_COLLECTION_ROWS = 7;
+const MAX_COLLECTION_ROWS = 5;
 
 /** 集内任务明细：含已推进的任务（集是跨阶段的分组）；规划中任务行内给推进/删除，已推进只给详情 */
 export function buildCollectionDetailView(poolRoot: string, name: string): { view: PoolPanelView } {
@@ -108,7 +108,7 @@ export function buildCollectionDetailView(poolRoot: string, name: string): { vie
     kind: "task",
     id: task.id,
     text: `${index + 1}. ${task.id}\n${task.name} · ${kindLabel(task.stage)} · ${task.pool || "—"}`,
-    buttons: taskRowButtons(task.id, task.stage === PLANNING_STAGE_DIR),
+    buttons: taskRowButtons(task.id, task.stage),
   }));
   if (tasks.length > shown.length) {
     // 不列全不是懒：一张卡超过 200 个元素飞书直接拒发，剩下的是要看用命令

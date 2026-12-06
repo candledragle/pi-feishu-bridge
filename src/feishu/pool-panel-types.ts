@@ -128,8 +128,8 @@ export type PoolPanelAction =
  * 为什么不用一大段 markdown：markdown 里塞不了按钮，而清单的诉求正是「每条任务一个按钮」
  * （2026-12-03 用户要求）。
  * 为什么行内按钮只给规划中任务：卡片 2.0 单卡元素上限 200（超了 400 / ErrCode 11310），
- * 三个按钮的行一行占 7 个元素，所以每页条数由 `LIST_PAGE_SIZE` / `MAX_COLLECTION_ROWS` 压死
- * （2026-12-04 黄智样要求「删除/推进到版本放到标题同一行」后重新调低）。
+ * 带按钮的行一行占 4 + N 个元素（2026-12-06 起规划中行 4 个按钮 = 8 个元素），
+ * 所以每页条数由 `LIST_PAGE_SIZE` / `MAX_COLLECTION_ROWS` 压死（5 条/页）。
  */
 export type PoolPanelViewItem =
   | { kind: "text"; content: string }
@@ -143,22 +143,31 @@ export type PoolPanelViewItem =
   | { kind: "buttons"; buttons: Array<{ label: string; action: Record<string, unknown> }> };
 
 /**
- * 一行任务右侧的按钮：规划中任务给「详情 / 推进到版本 / 删除」，已推进任务只给「详情」。
+ * 一行任务右侧的按钮。
  *
- * 已推进任务不能再推进、也不让在清单里一键删（要先撤销推进），所以不给这两个按钮，
- * 避免点了报错（2026-12-04 黄智样要求把删除与推进放到标题同一行）。
+ * 2026-12-06 黄智样要求「全部任务列表里每条都有移动任务集的能力」：规划中给
+ * 详情 / 推进到版本 / 移入任务集 / 删除；已推进任务给详情 / 移入任务集（仅分析中、开发中，
+ * 测试中与待发布改归属会让版本台账漏项，与详情页同一道门禁）。删除暂只给规划中。
+ *
+ * 为什么行内按钮数要克制：卡片 2.0 单卡元素上限 200（超了 400 / ErrCode 11310），
+ * 一行 = column_set + 两列 + 文字 + N 个按钮 = 4 + N 个元素，每页条数由 `LIST_PAGE_SIZE` 压死。
  */
 export function taskRowButtons(
   id: string,
-  planning: boolean,
+  /** 任务所在阶段目录名（`规划中` / `分析中` / `开发中` / `测试中` / `待发布`） */
+  stage: string,
 ): Array<{ label: string; action: Record<string, unknown> }> {
+  // 字面量而不 import `PLANNING_STAGE_DIR`：本文件与 requirement-pool 互相引用会成环（见文件头说明）
+  const planning = stage === "规划中";
   const buttons: Array<{ label: string; action: Record<string, unknown> }> = [
     { label: "详情", action: { op: "task-detail", id } },
   ];
-  if (planning) {
-    buttons.push({ label: "推进到版本", action: { op: "push-one", id } });
-    buttons.push({ label: "删除", action: { op: "task-delete-pick", id } });
+  if (planning) buttons.push({ label: "推进到版本", action: { op: "push-one", id } });
+  // 分析中/开发中可改集；测试中/待发布改归属会让版本台账漏项（同详情页 canRegroup 门禁）
+  if (planning || stage === "分析中" || stage === "开发中") {
+    buttons.push({ label: "移入任务集", action: { op: "form", kind: "task-move", presetTaskId: id } });
   }
+  if (planning) buttons.push({ label: "删除", action: { op: "task-delete-pick", id } });
   return buttons;
 }
 

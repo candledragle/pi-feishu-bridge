@@ -8,7 +8,7 @@
  * - 本模块是唯一写需求池的地方，写入一律「临时文件 + rename」保证不出现半截 manifest。
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { writeFileAtomic } from "./atomic.ts";
 import type { ArgFormKind } from "./arg-forms.ts";
 import { debugLog } from "./debug.ts";
@@ -665,16 +665,31 @@ export function formatVersionList(
 
 /** 命令执行入口：返回给用户的文本；写操作失败时把原因原样告诉用户 */
 
-/** 把任务移到任务集：集不存在则自动建（池 = 任务当前所在池） */
+/**
+ * 把任务移到任务集：集不存在则自动建（池 = 任务当前所在池）。
+ *
+ * 规划中/分析中/开发中的任务都能移（2026-12-06 黄智样：全部任务清单里每条都要有「移入任务集」）：
+ * 已推进任务按目录原地改 manifest.collection，不改阶段、不搬目录。
+ * 测试中/待发布一律拒绝：改归属会让版本台账漏项，与面板详情页 canRegroup 同一道门禁
+ * （两个入口必须同口径，否则 `/task-move` 能绕过面板按钮把任务从版本集里摘出去）。
+ */
 export function moveTaskToCollection(
   poolRoot: string,
   id: string,
   collection: string,
   now: Date,
 ): { ok: boolean; createdCollection?: boolean; error?: string } {
-  const dir = join(poolRoot, PLANNING_STAGE_DIR, id);
-  if (!existsSync(join(dir, "manifest.json"))) {
-    return { ok: false, error: `规划中找不到任务 ${id}（推进到版本后的任务不在池里）` };
+  const dir = findTaskDirAnywhere(poolRoot, id);
+  if (!dir) {
+    return { ok: false, error: `哪个阶段都找不到任务 ${id}` };
+  }
+  // 阶段门禁：测试中/待发布的归属已进版本台账，改集会让台账漏项（与面板详情页 canRegroup 同口径）
+  const stage = basename(dirname(dir));
+  if (stage === "测试中" || stage === "待发布") {
+    return {
+      ok: false,
+      error: `任务 ${id} 已在「${stage}」，不能改任务集（会让版本台账漏项）：先在面板任务详情里点「撤销推进」退回分析中再改。`,
+    };
   }
   const data = readManifest(dir);
   if (!data) return { ok: false, error: `任务 ${id} 的 manifest 不是合法 JSON` };
