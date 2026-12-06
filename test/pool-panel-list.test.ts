@@ -20,7 +20,7 @@ import { LIST_PAGE_SIZE, handlePoolPanelAction, renderTaskListPanel } from "../s
 import { readPoolPanelStats } from "../src/feishu/pool-panel-list.ts";
 import { parsePoolPanelActionValue } from "../src/feishu/pool-panel-card.ts";
 import { MAX_CARD_ELEMENTS } from "../src/feishu/pool-panel-types.ts";
-import { buildCollectionDetailView } from "../src/feishu/pool-task-views.ts";
+import { buildCollectionDetailView, COLLECTION_PAGE_SIZE } from "../src/feishu/pool-task-views.ts";
 
 const roots: string[] = [];
 
@@ -303,7 +303,7 @@ test("TC-POOL-131 任务再多整卡也不越过卡片 2.0 的 200 元素上限�
   assert.equal(taskRowsOf(panelOf(card)).length, LIST_PAGE_SIZE, `清单仍每页 ${LIST_PAGE_SIZE} 条`);
 });
 
-test("TC-POOL-132 集内明细最多列 5 条，多出的给提示（同样防 200 元素越线）", () => {
+test("TC-POOL-132 集内明细每页 5 条并给上一页/下一页，能翻到最后一条", () => {
   const root = makePoolWithTasks(25);
   const now = new Date("2026-12-04T01:00:00.000Z");
   for (const task of readPoolTasks(root)) {
@@ -311,18 +311,41 @@ test("TC-POOL-132 集内明细最多列 5 条，多出的给提示（同样防 2
     assert.ok(joined.ok, joined.error);
   }
 
+  // 第 1 页：5 行 + 分页提示 + 只有「下一页」
   const { view } = buildCollectionDetailView(root, "大任务集");
   assert.ok(String(view.title).includes("25 条"), String(view.title));
   const items = view.items as any[];
   const rows = items.filter((item) => item.kind === "task");
-  assert.equal(rows.length, 5, "最多列 5 行");
+  assert.equal(rows.length, COLLECTION_PAGE_SIZE, `每页 ${COLLECTION_PAGE_SIZE} 行`);
+  assert.ok(String(rows[0].text).startsWith("1. "), String(rows[0].text));
   assert.deepEqual(
     (rows[0].buttons as any[]).map((btn) => btn.label),
     ["详情", "推进到版本", "移入任务集", "删除"],
     "集内行也要能在标题同一行推进/移集/删除",
   );
   assert.ok(
-    items.some((item) => item.kind === "text" && String(item.content).includes("另有 20 条未列出")),
+    items.some((item) => item.kind === "text" && String(item.content).includes("第 1/5 页 · 共 25 条")),
     JSON.stringify(items.filter((item) => item.kind === "text")),
   );
+  const firstPageNav = items.find((item) => item.kind === "buttons");
+  assert.deepEqual(firstPageNav.buttons.map((btn: any) => btn.label), ["下一页 →"], "首页没有上一页");
+  assert.deepEqual(
+    firstPageNav.buttons[0].action,
+    { op: "collection-detail", name: "大任务集", offset: COLLECTION_PAGE_SIZE },
+    "下一页按钮要带集名与下一页起点",
+  );
+
+  // 第 2 页：序号接着数（6 起），上一页/下一页都在
+  const page2 = buildCollectionDetailView(root, "大任务集", COLLECTION_PAGE_SIZE).view.items as any[];
+  const page2Rows = page2.filter((item) => item.kind === "task");
+  assert.ok(String(page2Rows[0].text).startsWith("6. "), `第 2 页序号要接着数：${page2Rows[0].text}`);
+  const page2Nav = page2.find((item) => item.kind === "buttons");
+  assert.deepEqual(page2Nav.buttons.map((btn: any) => btn.label), ["← 上一页", "下一页 →"]);
+
+  // 末页：越界 offset 夹回最后一页，只剩「上一页」，第 25 条可见
+  const last = buildCollectionDetailView(root, "大任务集", 999).view.items as any[];
+  const lastRows = last.filter((item) => item.kind === "task");
+  assert.equal(lastRows.length, COLLECTION_PAGE_SIZE, "末页仍是 5 行");
+  assert.ok(String(lastRows[4].text).startsWith("25. "), `末页最后一条应是第 25 条：${lastRows[4].text}`);
+  assert.deepEqual(last.find((item) => item.kind === "buttons").buttons.map((btn: any) => btn.label), ["← 上一页"]);
 });

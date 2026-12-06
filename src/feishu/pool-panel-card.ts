@@ -189,7 +189,11 @@ export function parsePoolPanelActionValue(
   }
   if (op === "collection-detail") {
     const name = strOf(raw.name);
-    return name ? { op: "collection-detail", name } : undefined;
+    if (!name) return undefined;
+    // 分页起点与清单同一套校验：客户端回传的值不可信，只认非负整数
+    const offset =
+      typeof raw.offset === "number" && Number.isInteger(raw.offset) && raw.offset > 0 ? raw.offset : undefined;
+    return offset ? { op: "collection-detail", name, offset } : { op: "collection-detail", name };
   }
   if (op === "collection-delete-pick") {
     const name = strOf(raw.name);

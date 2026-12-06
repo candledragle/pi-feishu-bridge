@@ -91,33 +91,59 @@ export function buildTaskDetailView(
 }
 
 /**
- * 集内明细最多列几行。
+ * 集内明细每页条数。
  *
  * 2026-12-04 黄智样要求「任务集里的任务也要能删/推进到版本，且按钮跟标题同一行」，
  * 2026-12-06 行内又多一个「移入任务集」，一行变 8 元素；与任务清单页同一把尺子，
- * 每页降到 5 行（整卡约 175，飞书 200 元素硬上限留足余量），并保留「另有 N 条未列出」提示。
+ * 每页 5 行（整卡约 175，飞书 200 元素硬上限留足余量）。
+ * 2026-12-06 黄智样反馈「看任务集的任务看不见全部」：只截断不给路是死路，改成真分页
+ * （与 buildTaskListView 同一套 offset 口径，上一页/下一页换同一张卡，不新发消息）。
  */
-const MAX_COLLECTION_ROWS = 5;
+export const COLLECTION_PAGE_SIZE = 5;
 
-/** 集内任务明细：含已推进的任务（集是跨阶段的分组）；规划中任务行内给推进/删除，已推进只给详情 */
-export function buildCollectionDetailView(poolRoot: string, name: string): { view: PoolPanelView } {
+/**
+ * 集内任务明细：含已推进的任务（集是跨阶段的分组）；规划中任务行内给推进/删除，已推进只给详情。
+ *
+ * @param offset 分页起点（0 起）；越界会被夹回最后一页，客户端传什么都不会出现空页
+ */
+export function buildCollectionDetailView(
+  poolRoot: string,
+  name: string,
+  offset = 0,
+): { view: PoolPanelView } {
   const tasks = allStageTasks(poolRoot).filter((task) => task.collection === name);
   if (tasks.length === 0) {
     return { view: { title: `任务集 · ${name}（0 条）`, content: `任务集「${name}」下没有任务。` } };
   }
-  const shown = tasks.slice(0, MAX_COLLECTION_ROWS);
+  const totalPages = Math.max(1, Math.ceil(tasks.length / COLLECTION_PAGE_SIZE));
+  // 起点夹回合法范围：非整数/负数/超出末页都落到最近的一页，避免空白页让人以为集空了
+  const rawStart = Number.isFinite(offset) ? Math.trunc(offset) : 0;
+  const start = Math.min(Math.max(0, rawStart), (totalPages - 1) * COLLECTION_PAGE_SIZE);
+  const shown = tasks.slice(start, start + COLLECTION_PAGE_SIZE);
   const items: PoolPanelViewItem[] = shown.map((task, index) => ({
     kind: "task",
     id: task.id,
-    text: `${index + 1}. ${task.id}\n${task.name} · ${kindLabel(task.stage)} · ${task.pool || "—"}`,
+    // 序号用全集序号：翻到第 2 页接着 6、7… 数，跟人翻纸的直觉一致
+    text: `${start + index + 1}. ${task.id}\n${task.name} · ${kindLabel(task.stage)} · ${task.pool || "—"}`,
     buttons: taskRowButtons(task.id, task.stage),
   }));
-  if (tasks.length > shown.length) {
-    // 不列全不是懒：一张卡超过 200 个元素飞书直接拒发，剩下的是要看用命令
+  if (totalPages > 1) {
+    const page = Math.floor(start / COLLECTION_PAGE_SIZE) + 1;
     items.push({
       kind: "text",
-      content: `…… 另有 ${tasks.length - shown.length} 条未列出（卡片元素有上限），用 /pool 看全部任务。`,
+      content: `第 ${page}/${totalPages} 页 · 共 ${tasks.length} 条（每页 ${COLLECTION_PAGE_SIZE} 条）`,
     });
+    const jump = (nextOffset: number): Record<string, unknown> => ({
+      op: "collection-detail",
+      name,
+      offset: nextOffset,
+    });
+    const buttons: Array<{ label: string; action: Record<string, unknown> }> = [];
+    if (start > 0) buttons.push({ label: "← 上一页", action: jump(Math.max(0, start - COLLECTION_PAGE_SIZE)) });
+    if (start + COLLECTION_PAGE_SIZE < tasks.length) {
+      buttons.push({ label: "下一页 →", action: jump(start + COLLECTION_PAGE_SIZE) });
+    }
+    if (buttons.length > 0) items.push({ kind: "buttons", buttons });
   }
   return { view: { title: `任务集 · ${name}（${tasks.length} 条）`, content: "", items } };
 }

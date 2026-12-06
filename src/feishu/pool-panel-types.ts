@@ -96,8 +96,8 @@ export type PoolPanelAction =
   | { op: "draft-open" }
   /** 单任务详情：清单每行「详情」按钮，就地换出详情视图 */
   | { op: "task-detail"; id: string }
-  /** 集内任务明细：任务集页每个集一个入口（跨阶段，含已推进任务） */
-  | { op: "collection-detail"; name: string }
+  /** 集内任务明细：任务集页每个集一个入口（跨阶段，含已推进任务）；offset = 分页起点（0 起） */
+  | { op: "collection-detail"; name: string; offset?: number }
   /** 删集确认：先摊开集内任务数，再确认（有任务时确认按钮带 force） */
   | { op: "collection-delete-pick"; name: string }
   /** 确认删集：任务退回未归集，不删任务 */

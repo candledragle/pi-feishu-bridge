@@ -337,7 +337,7 @@ export async function handlePoolPanelAction(input: {
   }
 
   if (panelAction.op === "collection-detail") {
-    const { view } = buildCollectionDetailView(root, panelAction.name);
+    const { view } = buildCollectionDetailView(root, panelAction.name, panelAction.offset ?? 0);
     return renderPoolPanel(root, { page: "collections", view, cwd: input.cwd });
   }
 
