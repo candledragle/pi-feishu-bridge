@@ -203,6 +203,7 @@ export class PiConversationRuntime implements ConversationRuntime {
     this.state.sessions ||= {};
     this.state.models ||= {};
     this.state.workspaces ||= {};
+    this.state.workspaceHistory ||= {};
     this.loadSettingsDefault();
   }
 
@@ -584,7 +585,9 @@ export class PiConversationRuntime implements ConversationRuntime {
       this.sessions.delete(key);
       this.sessionFileStats.delete(key);
       this.state.sessions[key] = sessionPath;
-      this.state.workspaces![key] = sessionInfo.cwd || this.cwd;
+      const resumedWorkspace = sessionInfo.cwd || this.cwd;
+      this.state.workspaces![key] = resumedWorkspace;
+      this.rememberWorkspace(key, resumedWorkspace);
       writeJson(STATE_PATH, this.state);
       this.recordSessionFileStat(key, sessionPath);
       await onReply([
@@ -669,6 +672,21 @@ export class PiConversationRuntime implements ConversationRuntime {
     return this.state.workspaces?.[key] || this.cwd;
   }
 
+  getWorkspaceSummary(key: string) {
+    const current = this.getWorkspace(key);
+    const history = this.state.workspaceHistory?.[key] || [];
+    const recent = Array.from(new Set([current, ...history, this.cwd].filter(Boolean)));
+    return { current, recent };
+  }
+
+  private rememberWorkspace(key: string, workspace: string) {
+    const trimmed = workspace.trim();
+    if (!trimmed) return;
+    this.state.workspaceHistory ||= {};
+    const prev = this.state.workspaceHistory[key] || [];
+    this.state.workspaceHistory[key] = [trimmed, ...prev.filter((item) => item !== trimmed)].slice(0, 8);
+  }
+
   async switchWorkspace(key: string, workspaceInput: string | undefined, onReply: (text: string) => Promise<void>) {
     if (!workspaceInput) {
       const current = this.getWorkspace(key);
@@ -691,6 +709,7 @@ export class PiConversationRuntime implements ConversationRuntime {
       this.sessionFileStats.delete(key);
       delete this.state.sessions[key];
       this.state.workspaces![key] = workspace;
+      this.rememberWorkspace(key, workspace);
       writeJson(STATE_PATH, this.state);
       await onReply(`已切换到工作区：${workspace}\n下一条消息会在这个目录里创建新的 Pi 会话。`);
     }).catch(async (error) => {
