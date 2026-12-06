@@ -31,7 +31,7 @@ import {
   buildTaskDetailView,
   buildTrashView,
 } from "./pool-task-views.ts";
-import { deletePoolTask, leaveTaskCollection, renamePoolTask, restorePoolTask } from "./pool-task-crud.ts";
+import { deletePoolTask, renamePoolTask, restorePoolTask } from "./pool-task-crud.ts";
 import {
   buildPoolPanelCard,
   type PoolPanelAction,
@@ -63,6 +63,8 @@ export function readArgFormData(root: string): ArgFormData {
       id: task.id,
       name: task.name,
       stage: task.dir.split("/").slice(-2)[0] ?? "",
+      // 换版本集只针对已归集任务：表单据此过滤候选（空集任务没有可改的归属）
+      collection: task.collection,
     })),
     collections: readCollections(root).map((item) => ({ name: item.name })),
     versions: readVersions(root).map((item) => ({ name: item.name, state: item.state })),
@@ -78,6 +80,8 @@ export function renderPoolPanel(
     page?: PoolPanelPage;
     /** 表单子视图：给了就只渲染这个表单 */
     formKind?: PoolPanelFormKind;
+    /** 表单预选的任务（详情页 / 集内明细点进来的） */
+    presetTaskId?: string;
     cwd?: string;
     /** 已经读过的统计（清单视图用，避免一次渲染把《规划中》目录读两遍） */
     stats?: PoolPanelStats;
@@ -93,7 +97,9 @@ export function renderPoolPanel(
     view: options.view,
     notice: options.notice,
     members: options.members,
-    form: formKind ? { kind: formKind, data: readArgFormData(root) } : undefined,
+    form: formKind
+      ? { kind: formKind, data: readArgFormData(root), ...(options.presetTaskId ? { presetTaskId: options.presetTaskId } : {}) }
+      : undefined,
   });
 }
 
@@ -128,7 +134,7 @@ export function renderTaskListPanel(
  * 任务集页的清单视图：集名清单 + 每行两个按钮（看集内任务 / 删除）。
  * 删集成功后要回到同一页并带结果提示，所以抽成函数，避免两处各拼一遍。
  */
-function renderCollectionsPage(
+export function renderCollectionsPage(
   root: string,
   cwd: string,
   notice?: PoolPanelNotice,
@@ -181,7 +187,12 @@ export async function handlePoolPanelAction(input: {
 
   // 打开表单子视图（参数表单 / 建任务 / 阶段 @ 人）
   if (panelAction.op === "form") {
-    return renderPoolPanel(root, { formKind: panelAction.kind, cwd: input.cwd, members: input.members });
+    return renderPoolPanel(root, {
+      formKind: panelAction.kind,
+      cwd: input.cwd,
+      members: input.members,
+      ...(panelAction.presetTaskId ? { presetTaskId: panelAction.presetTaskId } : {}),
+    });
   }
 
   // 草稿入池：把这张卡换成草稿卡（用户在上面选池与任务集再确认）
@@ -334,7 +345,11 @@ export async function handlePoolPanelAction(input: {
     return renderPoolPanel(root, { formKind: "task-rename", cwd: input.cwd });
   }
   if (panelAction.op === "task-leave-form") {
-    return renderPoolPanel(root, { formKind: "task-leave", cwd: input.cwd });
+    return renderPoolPanel(root, {
+      formKind: "task-leave",
+      cwd: input.cwd,
+      ...(panelAction.presetTaskId ? { presetTaskId: panelAction.presetTaskId } : {}),
+    });
   }
 
   if (panelAction.op === "task-delete-pick") {
@@ -360,12 +375,12 @@ export async function handlePoolPanelAction(input: {
   }
 
   if (panelAction.op === "task-leave-submit") {
-    const left = leaveTaskCollection(root, panelAction.id, new Date());
+    // 无 transport 的兜底：不直接改字段，否则会留下「版本号残留、群里没说明」的半套状态。
+    // 正常路径由 pool-panel-callbacks 的带 transport 分支走 applyCollectionAssignment。
+    debugLog("feishu.pool.task_leave_without_transport", { id: panelAction.id });
     return renderTaskListPanel(root, {
       cwd: input.cwd,
-      notice: left.ok
-        ? { level: "success", content: `任务 ${panelAction.id} 已移出任务集「${left.previous}」，现在是未归集。` }
-        : { level: "error", content: `移出失败：${left.error ?? "未知原因"}` },
+      notice: { level: "error", content: `移出任务集需要发群说明，请在任务详情里点「移出任务集」重试。` },
     });
   }
 

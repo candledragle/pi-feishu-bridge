@@ -14,6 +14,7 @@ import { readCollections } from "./collections.ts";
 import { debugLog } from "./debug.ts";
 import { PLANNING_STAGE_DIR } from "./pool-types.ts";
 import { REQUIREMENT_STATUS_DIRS } from "./requirement-list.ts";
+import { isVersionCollection } from "./collection-version.ts";
 
 /** 未上线四阶段（`REQUIREMENT_STATUS_DIRS` 的别名，语义上强调「还没发」） */
 export const ACTIVE_STAGE_DIRS = REQUIREMENT_STATUS_DIRS;
@@ -27,7 +28,8 @@ export const STAGE_ORDER = [PLANNING_STAGE_DIR, ...ACTIVE_STAGE_DIRS, RELEASED_S
 export type StageName = (typeof STAGE_ORDER)[number];
 
 /** 版本号形态：允许 `1.3.6` / `v1.3.6`；`v1.3`、`2026.11` 一类不算版本号 */
-export const VERSION_NAME_PATTERN = /^v?\d+\.\d+\.\d+$/;
+/** 版本号形态的正则唯一事实在 collection-version.ts（零依赖，纯函数与卡片共用同一口径） */
+export { VERSION_NAME_PATTERN } from "./collection-version.ts";
 
 /**
  * 版本名归一：去空白、去前导 `v`。
@@ -96,7 +98,7 @@ export function readReleaseTasks(poolRoot: string): ReleaseTask[] {
 /** 名字是版本号形态的任务集（原样返回，成员校验要用原始集名；任务集已不属于池，不再按池筛选） */
 export function versionCollectionNames(poolRoot: string): string[] {
   return readCollections(poolRoot)
-    .filter((c) => VERSION_NAME_PATTERN.test(c.name))
+    .filter((c) => isVersionCollection(c.name))
     .map((c) => c.name);
 }
 

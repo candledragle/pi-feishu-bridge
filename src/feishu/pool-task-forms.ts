@@ -21,15 +21,18 @@ function plainOption(text: string, value: string) {
   return { text: { tag: "plain_text", content: text }, value };
 }
 
-function taskSelect(planning: PoolTask[], placeholder: string): Record<string, unknown> {
+function taskSelect(tasks: Array<{ id: string; name: string }>, placeholder: string, preset?: string): Record<string, unknown> {
+  const options = tasks.slice(0, MAX_FORM_TASKS).map((task) => plainOption(`${task.id} · ${task.name}`, task.id));
+  const wanted = (preset ?? "").trim();
+  const hit = wanted ? options.find((item) => item.value === wanted) : undefined;
   return {
     tag: "select_static",
     name: "task",
     placeholder: { tag: "plain_text", content: placeholder },
-    options: planning
-      .slice(0, MAX_FORM_TASKS)
-      .map((task) => plainOption(`${task.id} · ${task.name}`, task.id)),
+    options,
     required: true,
+    // 详情页点「移出任务集」时把当前任务预选上，用户少点一步
+    ...(hit ? { initial_option: hit.value } : {}),
   };
 }
 
@@ -57,7 +60,7 @@ const META: Record<Extract<PoolPanelFormKind, "task-rename" | "task-leave" | "ta
   },
   "task-leave": {
     title: "移出任务集",
-    hint: "选一条任务，把它从当前任务集里移出（变成未归集）。任务集本身不删。",
+    hint: "选一条已归集的任务（含已推进的），把它从当前任务集里移出（变成未归集）。任务集与群都不删。",
   },
   "task-delete": {
     title: "删除任务",
@@ -72,14 +75,26 @@ const META: Record<Extract<PoolPanelFormKind, "task-rename" | "task-leave" | "ta
 export function buildTaskForm(
   kind: Extract<PoolPanelFormKind, "task-rename" | "task-leave" | "task-delete">,
   planning: PoolTask[],
-  options: { panel?: boolean; cwd?: string } = {},
+  options: {
+    panel?: boolean;
+    cwd?: string;
+    /** 详情页带过来的预选任务（值用需求ID） */
+    presetTaskId?: string;
+    /** 已推进但已归集的任务：移出集时也要能选，否则已推进任务退不出集 */
+    extraTasks?: Array<{ id: string; name: string }>;
+  } = {},
 ): TaskFormElements | undefined {
-  if (planning.length === 0) return undefined;
+  if (planning.length === 0 && (options.extraTasks ?? []).length === 0) return undefined;
   const meta = META[kind];
   const elements: Array<Record<string, unknown>> = [];
-  if (kind === "task-rename") elements.push(taskSelect(planning, "选要改名的任务"));
-  if (kind === "task-leave") elements.push(taskSelect(planning.filter((task) => task.collection), "选要移出任务集的任务"));
-  if (kind === "task-delete") elements.push(taskSelect(planning, "选要删除的任务"));
+  if (kind === "task-rename") elements.push(taskSelect(planning, "选要改名的任务", options.presetTaskId));
+  if (kind === "task-leave") {
+    const collected = planning.filter((task) => task.collection);
+    const seen = new Set(collected.map((task) => task.id));
+    const extra = (options.extraTasks ?? []).filter((task) => !seen.has(task.id));
+    elements.push(taskSelect([...collected, ...extra], "选要移出任务集的任务", options.presetTaskId));
+  }
+  if (kind === "task-delete") elements.push(taskSelect(planning, "选要删除的任务", options.presetTaskId));
   // 过滤后可能没有可选项（比如所有任务都未归集）
   const select = elements[0];
   const optionsCount = select && Array.isArray(select.options) ? (select.options as unknown[]).length : 0;

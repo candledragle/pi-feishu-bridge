@@ -516,6 +516,8 @@ export function promoteToVersion(
   ids: string[],
   version: string,
   now: Date,
+  /** 同时写入的任务集名（版本集入集自动推进）：与 stage/version 同一次写盘，避免「推进了但没有归属」 */
+  collection?: string,
 ): {
   promoted: string[];
   /** 原来已推进、只是没写版本号的需求：原地补上版本（不搬目录、不建群） */
@@ -528,6 +530,8 @@ export function promoteToVersion(
   // 已经推进过（卡片被重复点击、或多人同时点）：不算失败，只提示「无需重复推进」
   const already: string[] = [];
   const failed: Array<{ id: string; error: string }> = [];
+  // 空串表示「不碰集归属」（旧的推进卡与 /pool-push 不收集名），非空才写
+  const targetCollection = collection?.trim() ?? "";
   // 推进即登记版本：版本表里没有就自动建「进行中」，已关闭则整批拒绝（避免往旧版本里塞需求）
   const versionCheck = ensureVersion(poolRoot, version, now);
   if (!versionCheck.ok) {
@@ -553,6 +557,7 @@ export function promoteToVersion(
         const existedVersion = String(existed?.version ?? "").trim();
         if (existed && !existedVersion) {
           existed.version = version;
+          if (targetCollection) existed.collection = targetCollection;
           existed.plan_at = existed.plan_at ?? now.toISOString();
           existed.updated_at = now.toISOString();
           try {
@@ -585,6 +590,7 @@ export function promoteToVersion(
     }
     data.stage = "分析中";
     data.version = version;
+    if (targetCollection) data.collection = targetCollection;
     data.plan_at = now.toISOString();
     data.updated_at = now.toISOString();
     try {
@@ -723,7 +729,13 @@ export function renameCollection(
   from: string,
   to: string,
   now: Date,
-): { ok: boolean; moved: number; error?: string } {
+  /**
+   * deferTasks = 只改集清单与名字、不碰任务字段，把受影响任务回给调用方（R-20261206）。
+   * 版本集改名要逐条建群/写 version，那些动作需要 transport，只能在回调层做；
+   * requirement-pool.ts 没有 transport，所以这里只交出快照。
+   */
+  options: { deferTasks?: boolean } = {},
+): { ok: boolean; moved: number; error?: string; tasks?: CollectionMember[] } {
   const oldName = from.trim();
   const newName = to.trim();
   if (!oldName || !newName) return { ok: false, moved: 0, error: "任务集名字不能为空" };
@@ -732,7 +744,7 @@ export function renameCollection(
   const record = findCollection(poolRoot, oldName);
   // 历史数据里可能有「只在任务上、没进清单」的集：只要任务里有这个名字就允许改名，
   // 顺手把它登记进清单（否则它永远出现在「未登记的集」里，改不动也删不掉）
-  const usedTasks = allStageTasks(poolRoot).filter((task) => task.collection === oldName);
+  const usedTasks = collectionMembers(poolRoot, oldName);
   if (!record && usedTasks.length === 0) {
     return {
       ok: false,
@@ -751,9 +763,13 @@ export function renameCollection(
     const registered = ensureCollection(poolRoot, newName, now);
     if (!registered.ok) return { ok: false, moved: 0, error: registered.error };
   }
+  // 名字层面换完就交差：任务字段由编排层逐条处理（是否建群/写 version 取决于新旧集名）
+  if (options.deferTasks) {
+    debugLog("feishu.pool.collection_renamed", { from: oldName, to: newName, moved: 0, deferred: true });
+    return { ok: true, moved: usedTasks.length, tasks: usedTasks };
+  }
   let moved = 0;
-  for (const task of allStageTasks(poolRoot)) {
-    if (task.collection !== oldName) continue;
+  for (const task of usedTasks) {
     const data = readManifest(task.dir);
     if (!data) continue;
     data.collection = newName;
@@ -762,7 +778,7 @@ export function renameCollection(
     moved += 1;
   }
   debugLog("feishu.pool.collection_renamed", { from: oldName, to: newName, moved });
-  return { ok: true, moved };
+  return { ok: true, moved, tasks: usedTasks };
 }
 
 /**
@@ -774,11 +790,13 @@ export function deleteCollection(
   collection: string,
   force: boolean,
   now: Date,
-): { ok: boolean; released: number; error?: string } {
+  /** deferTasks = 不动任务字段（版本集删集要发群说明，需 transport，只能在回调层做） */
+  options: { deferTasks?: boolean } = {},
+): { ok: boolean; released: number; error?: string; tasks?: CollectionMember[] } {
   const name = collection.trim();
   const record = findCollection(poolRoot, name);
   // 未登记的集（只在任务上）同样可删（2026-12-01 修：原来看得见、删不掉）
-  const tasks = allStageTasks(poolRoot).filter((task) => task.collection === name);
+  const tasks = collectionMembers(poolRoot, name);
   if (!record && tasks.length === 0) {
     return { ok: false, released: 0, error: `找不到任务集「${name}」（也没有任务挂在这个名字下）` };
   }
@@ -789,6 +807,15 @@ export function deleteCollection(
       error: `任务集「${name}」下还有 ${tasks.length} 个任务，先用 /task-move <序号|需求ID> <别的集> 挪走，或加 --force 把它们退回未归集`,
     };
   }
+  // 集记录必须先删（延后动任务字段时也一样）：只清任务字段不删登记，面板会「删了还在」
+  writeCollectionsSafe(
+    poolRoot,
+    readCollections(poolRoot).filter((c) => c.name !== name),
+  );
+  if (options.deferTasks) {
+    debugLog("feishu.pool.collection_deleted", { name, released: 0, force, deferred: true });
+    return { ok: true, released: tasks.length, tasks };
+  }
   for (const task of tasks) {
     const data = readManifest(task.dir);
     if (!data) continue;
@@ -796,10 +823,6 @@ export function deleteCollection(
     data.updated_at = now.toISOString();
     writeFileAtomic(join(task.dir, "manifest.json"), `${JSON.stringify(data, null, 2)}\n`);
   }
-  writeCollectionsSafe(
-    poolRoot,
-    readCollections(poolRoot).filter((c) => c.name !== name),
-  );
   debugLog("feishu.pool.collection_deleted", { name, released: tasks.length, force });
   return { ok: true, released: tasks.length };
 }
@@ -830,6 +853,47 @@ export function formatAllPoolList(tasks: PoolTask[]): string {
  */
 export function allStageTasks(poolRoot: string): PoolTask[] {
   return [...readPoolTasks(poolRoot), ...promotedTaskList(poolRoot)];
+}
+
+/** 集内一条任务的快照（R-20261206：改名/删集要按「改前」的集名与版本号逐条判定） */
+export type CollectionMember = {
+  id: string;
+  dir: string;
+  stage: string;
+  collection: string;
+  version: string;
+};
+
+/**
+ * 扫出挂在某个任务集下的所有任务（五阶段 + 已发生产）。
+ *
+ * 为什么不用 `allStageTasks`：它不含已发生产，而改名/删集必须把上线任务也改成新集名，
+ * 否则版本清单里会留一个永远归不了零的旧集。
+ */
+export function collectionMembers(poolRoot: string, name: string): CollectionMember[] {
+  const target = name.trim();
+  const out: CollectionMember[] = [];
+  if (!target) return out;
+  for (const stage of [PLANNING_STAGE_DIR, ...REQUIREMENT_STATUS_DIRS, "已发生产"]) {
+    const stageDir = join(poolRoot, stage);
+    let names: string[] = [];
+    try {
+      names = readdirSync(stageDir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+        .map((entry) => entry.name);
+    } catch {
+      continue;
+    }
+    for (const id of names) {
+      const dir = join(stageDir, id);
+      const data = readManifest(dir);
+      if (!data) continue;
+      const collection = String(data.collection ?? "").trim();
+      if (collection !== target) continue;
+      out.push({ id, dir, stage, collection, version: String(data.version ?? "").trim() });
+    }
+  }
+  return out;
 }
 
 /** 在任意阶段找任务的目录（规划中优先） */

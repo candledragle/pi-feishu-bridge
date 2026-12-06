@@ -48,7 +48,7 @@ export const MAX_FORM_ITEMS = 20;
 
 export type ArgFormCollection = { name: string };
 export type ArgFormVersion = { name: string; state: string };
-export type ArgFormPromoted = { id: string; name: string; stage: string };
+export type ArgFormPromoted = { id: string; name: string; stage: string; collection: string };
 
 export type ArgFormData = {
   planning: PoolTask[];
@@ -60,7 +60,10 @@ export type ArgFormData = {
 /** 每张卡的标题与说明；`hint` 会渲染成正文字，写清「不填会怎样」 */
 const FORM_META: Record<ArgFormKind, { title: string; hint: string }> = {
   "pool-move": { title: "任务换池", hint: "选一个规划中的任务，再选目标池。" },
-  "task-move": { title: "任务归集", hint: "选一个规划中的任务，再选任务集（没有就先去建）。" },
+  "task-move": {
+    title: "任务归集",
+    hint: "选任务（规划中或已推进的都可），再选任务集；选版本号形态的集（如 1.3.7）会自动推进到该版本并建群，已推进任务则换版本（群改名）。",
+  },
   "collection-move": { title: "任务集换池", hint: "选任务集与目标池，该集下的任务会一起换池（任务集本身不属于池）。" },
   "collection-rename": { title: "任务集改名", hint: "选任务集，填新名字（≤30 字）。" },
   "collection-delete": { title: "删除任务集", hint: "选任务集与删除方式；强删只把任务退回未归集，不删任务。" },
@@ -91,6 +94,18 @@ function inputElement(name: string, label: string, placeholder: string, required
     max_length: 200,
     required,
   };
+}
+
+/** 预选：只有能对上某个候选时才写 initial_option（对不上就留空，不让用户看到错选项） */
+function withPreset(
+  select: Record<string, unknown>,
+  options: Array<{ value: string }>,
+  preset?: string,
+): Record<string, unknown> {
+  const wanted = (preset ?? "").trim();
+  if (!wanted) return select;
+  const hit = options.find((item) => item.value === wanted);
+  return hit ? { ...select, initial_option: hit.value } : select;
 }
 
 /** 任务下拉选项：用「序号」当值，和 /task-move 3 这类文本命令共用同一套寻址 */
@@ -127,19 +142,38 @@ export function buildArgFormElements(
   kind: ArgFormKind,
   data: ArgFormData,
   /** 卡片自带工作区根：回调发生在 daemon 进程里，process.cwd() 可能不是用户点卡片的地方 */
-  options: { cwd?: string; panel?: boolean } = {},
+  options: { cwd?: string; panel?: boolean; presetTaskId?: string } = {},
 ): ArgFormElements | undefined {
+  const optionsOverride = options;
   const meta = FORM_META[kind];
   const elements: Array<Record<string, unknown>> = [];
   let select: Record<string, unknown> | undefined;
 
   switch (kind) {
-    case "pool-edit":
-    case "pool-move":
     case "task-move": {
+      // 只有归集表单要把「已推进且已归集」的任务列出来（换版本集/换集是它的主用途）；
+      // 换池与改描述只改字段、不涉及版本，仍只列规划中，否则文案与选项自相矛盾。
+      const assignable = data.promoted.filter((item) => item.collection);
+      const options = taskOptions(data.planning, assignable);
+      if (options.length === 0) return undefined;
+      select = withPreset(
+        { tag: "select_static", name: "v1", placeholder: { tag: "plain_text", content: "选任务" }, options, required: true },
+        options,
+        optionsOverride?.presetTaskId,
+      );
+      break;
+    }
+    case "pool-edit":
+    case "pool-move": {
       const options = taskOptions(data.planning, []);
       if (options.length === 0) return undefined;
-      select = { tag: "select_static", name: "v1", placeholder: { tag: "plain_text", content: "选任务" }, options, required: true };
+      select = {
+        tag: "select_static",
+        name: "v1",
+        placeholder: { tag: "plain_text", content: "选任务" },
+        options,
+        required: true,
+      };
       break;
     }
     case "pool-undo": {
@@ -250,7 +284,7 @@ export function buildArgFormCard(
   kind: ArgFormKind,
   data: ArgFormData,
   /** 卡片自带工作区根：回调发生在 daemon 进程里，process.cwd() 可能不是用户点卡片的地方 */
-  options: { cwd?: string; panel?: boolean } = {},
+  options: { cwd?: string; panel?: boolean; presetTaskId?: string } = {},
 ): Record<string, unknown> | undefined {
   const built = buildArgFormElements(kind, data, options);
   if (!built) return undefined;

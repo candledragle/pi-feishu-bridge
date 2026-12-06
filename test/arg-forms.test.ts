@@ -99,3 +99,22 @@ test("TC-POOL-48 选项超过上限时提示改用手输", () => {
   // 只列前 40 条
   assert.ok(!card.includes("批量43"), "超出上限的任务不应出现在选项里");
 });
+
+test("TC-POOL-143 归集下拉含已推进有集任务，换池/改描述仍只列规划中", () => {
+  const withCollection = {
+    ...data,
+    promoted: [
+      { id: "R-20261130-已推进", name: "已推进", stage: "分析中", collection: "v1.3.7" },
+      { id: "R-20261130-无集", name: "无集", stage: "分析中", collection: "" },
+    ],
+  };
+  const moveJson = JSON.stringify(buildArgFormCard("task-move", withCollection));
+  assert.ok(moveJson.includes("R-20261130-已推进"), "归集下拉要能选到已推进且已归集的任务");
+  assert.ok(!moveJson.includes("R-20261130-无集"), "没有集归属的已推进任务不该出现在归集下拉里");
+  const poolMoveJson = JSON.stringify(buildArgFormCard("pool-move", withCollection));
+  assert.ok(poolMoveJson.includes("R-20261201-任务1"), "换池仍要列规划中任务");
+  assert.ok(!poolMoveJson.includes("R-20261130-已推进"), "换池只改 pool 字段，不该混进已推进任务");
+  // 详情页进来要预选当前任务，否则用户得在几十条里手找
+  const presetJson = JSON.stringify(buildArgFormCard("task-move", withCollection, { presetTaskId: "R-20261130-已推进" }));
+  assert.ok(presetJson.includes("initial_option") && presetJson.includes("R-20261130-已推进"), presetJson);
+});

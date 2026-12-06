@@ -13,7 +13,12 @@ import { loadConfig } from "./config.ts";
 import { buildArgFormCommand, type ArgFormKind } from "./arg-forms.ts";
 import { renderPoolPanel } from "./pool-panel-actions.ts";
 import { pageOfForm } from "./pool-panel-types.ts";
-import { parsePoolCommand, poolRootOf, runPoolCommand } from "./requirement-pool.ts";
+import { collectionMembers, parsePoolCommand, poolRootOf, runPoolCommand } from "./requirement-pool.ts";
+import {
+  applyCollectionAssignment,
+  applyCollectionDelete,
+  applyCollectionRename,
+} from "./collection-provision.ts";
 import { completeVersionWithNotice } from "./release-complete.ts";
 import { undoTaskWithNotice } from "./undo-notice.ts";
 import { resolveUserName } from "./user-name.ts";
@@ -132,6 +137,85 @@ export async function submitArgForm(input: {
         return transport.sendText(action.chatId ?? "", `关闭版本 ${version} 失败：${message}`);
       });
     debugLog("feishu.release.arg_form_complete", { version });
+    return;
+  }
+  // 归集 / 集改名 / 删集要建群、改群名、发群说明：runPoolCommand 是同步纯文本，这三条走异步编排层。
+  // 与关版本同样「先回执再后台跑」：建群 2~5 秒，等它完成会顶到飞书回调超时。
+  if (parsed.kind === "task-move" || parsed.kind === "collection-rename" || parsed.kind === "collection-delete") {
+    const run = async (): Promise<string[]> => {
+      const root = poolRootOf(formCwd);
+      if (!root) return ["没找到需求池目录（工作区根下的 知识库/需求池）。"];
+      if (parsed.kind === "task-move") {
+        // v1 可能是序号：resolveTaskRefs 在编排里统一换需求ID，这里只传原值
+        const assigned = await applyCollectionAssignment({
+          transport,
+          cwd: formCwd,
+          taskRef: parsed.id,
+          collection: parsed.collection,
+          operatorOpenId: action.operatorOpenId,
+        });
+        return assigned.lines;
+      }
+      if (parsed.kind === "collection-rename") {
+        // 快照取改名前的 collection/version：改名后新名会让同版本判定误判成 noop
+        const renamed = await applyCollectionRename({
+          transport,
+          cwd: formCwd,
+          from: parsed.from,
+          to: parsed.to,
+          tasks: collectionMembers(root, parsed.from),
+          operatorOpenId: action.operatorOpenId,
+        });
+        return renamed.lines;
+      }
+      const deleted = await applyCollectionDelete({
+        transport,
+        cwd: formCwd,
+        name: parsed.collection,
+        force: parsed.force,
+        tasks: collectionMembers(root, parsed.collection),
+      });
+      return deleted.lines;
+    };
+    const busy =
+      parsed.kind === "task-move"
+        ? `正在把 ${parsed.id} 归到「${parsed.collection}」`
+        : parsed.kind === "collection-rename"
+          ? `正在把任务集「${parsed.from}」改名为「${parsed.to}」`
+          : `正在删除任务集「${parsed.collection}」`;
+    const onError = (error: unknown): string[] => {
+      const message = error instanceof Error ? error.message : String(error);
+      debugLog("feishu.pool.arg_form_collection_failed", { form: formKind, error: message });
+      return [`${busy} 失败：${message}`];
+    };
+    if (panelRoot) {
+      void run()
+        .catch(onError)
+        .then((lines) =>
+          transport.updateCard(
+            action.messageId,
+            renderPoolPanel(panelRoot, {
+              page: panelPage,
+              cwd: formCwd,
+              view: { title: "执行结果", content: lines.join("\n") },
+            }),
+          ),
+        )
+        // 卡片可能已过期、open_id 可能失效：回执本身失败不能再让整条链抛成未处理拒绝（会带崩 daemon）
+        .catch((error) => debugLog("feishu.pool.arg_form_collection_notify_failed", { error: String(error) }));
+      debugLog("feishu.pool.arg_form_collection", { form: formKind, panel: true });
+      return renderPoolPanel(panelRoot, {
+        page: panelPage,
+        cwd: formCwd,
+        notice: { level: "info", content: `${busy}，完成后结果刷新在这张卡片里。` },
+      });
+    }
+    await transport.sendText(action.chatId, `${busy}，完成后会在这里回执。`);
+    void run()
+      .catch(onError)
+      .then((lines) => transport.sendText(action.chatId ?? "", lines.join("\n")))
+      .catch((error) => debugLog("feishu.pool.collection_notify_failed", { error: String(error) }));
+    debugLog("feishu.pool.arg_form_collection", { form: formKind });
     return;
   }
   // 撤销要顺带处理群（头像回退 + 群内说明），走专用异步路径

@@ -22,7 +22,12 @@ import {
 } from "./pool-panel-types.ts";
 
 /** 要渲染的表单：参数表单需要现读的选项数据，内建表单（建任务/阶段@人）不需要 */
-export type PanelFormRender = { kind: PoolPanelFormKind; data?: ArgFormData };
+export type PanelFormRender = {
+  kind: PoolPanelFormKind;
+  data?: ArgFormData;
+  /** 详情页带过来的预选任务：表单打开时把这条任务选上 */
+  presetTaskId?: string;
+};
 
 /** 任务页：清单、建任务、改任务、换池、归集、草稿入池、同步 */
 function tasksRows(): Array<Record<string, unknown>> {
@@ -301,11 +306,14 @@ export function formElements(
     const built = buildTaskForm(form.kind, planning, {
       panel: true,
       ...(options.cwd ? { cwd: options.cwd } : {}),
+      ...(form.presetTaskId ? { presetTaskId: form.presetTaskId } : {}),
+      // 已推进且已归集的任务也要能「移出任务集」：它们不在 planning 里
+      extraTasks: (form.data?.promoted ?? []).filter((item) => item.collection).map((item) => ({ id: item.id, name: item.name })),
     });
     if (!built) {
       const empty =
         form.kind === "task-leave"
-          ? "现在没有「已归集」的规划中任务，不用移出。"
+          ? "现在没有已归集的任务（规划中与已推进的都算），不用移出。"
           : "规划中的池子里没有可操作的任务，先在「任务」页建一个。";
       return [{ tag: "markdown", content: empty }];
     }
@@ -317,6 +325,7 @@ export function formElements(
   const built = buildArgFormElements(form.kind, form.data ?? { planning: [], promoted: [], collections: [], versions: [] }, {
     panel: true,
     ...(options.cwd ? { cwd: options.cwd } : {}),
+    ...(form.presetTaskId ? { presetTaskId: form.presetTaskId } : {}),
   });
   if (!built) {
     return [

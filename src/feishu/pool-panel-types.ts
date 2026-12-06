@@ -79,7 +79,7 @@ export type PoolPanelAction =
   /** 切页：同一张卡内换一组按钮，不新发消息 */
   | { op: "page"; page: PoolPanelPage }
   /** 打开参数表单（子视图）：同一时刻只渲染一个表单 */
-  | { op: "form"; kind: PoolPanelFormKind }
+  | { op: "form"; kind: PoolPanelFormKind; /** 详情页带过来的预选任务（值用需求ID） */ presetTaskId?: string }
   /** pool 缺省 = 两个池一起看（跨池筛选）；page 决定执行完停在哪一页 */
   | { op: "list"; pool?: "临时池" | "版本池"; page?: PoolPanelPage; /** 清单分页起点（0 起），缺省第一页 */ offset?: number }
   /** 单个任务推进：清单里每行任务右侧的快捷按钮，点了直接换出已勾好该任务的推进卡 */
@@ -104,8 +104,8 @@ export type PoolPanelAction =
   | { op: "collection-delete-confirm"; name: string; force: boolean }
   /** 改名表单：进表单由用户选任务，不在 op 里带 id（省一次下拉预填的复杂度） */
   | { op: "task-rename-form" }
-  /** 移出任务集表单：collection 置空，任务集本身不动 */
-  | { op: "task-leave-form" }
+  /** 移出任务集表单：collection 置空，任务集本身不动；presetTaskId 用来预选当前任务 */
+  | { op: "task-leave-form"; presetTaskId?: string }
   /** 删除二次确认：先摊开要删的内容，再给「确认删除」 */
   | { op: "task-delete-pick"; id: string }
   /** 确认删除：整份目录移进回收站 */

@@ -136,7 +136,12 @@ export function parsePoolPanelActionValue(
 
   if (op === "page") return { op: "page", page: pageOf(raw.page) ?? "tasks" };
   if (op === "form") {
-    return isPoolPanelFormKind(raw.kind) ? { op: "form", kind: raw.kind } : undefined;
+    if (!isPoolPanelFormKind(raw.kind)) return undefined;
+    // 详情页/集内明细的按钮带 id：表单里预选这条任务，不用用户在几十条里再找
+    // （按钮上可能写成 presetTaskId，也兼容旧口径的 id，二者取其一）
+    const presetOf = (input: unknown): string => (typeof input === "string" ? input.trim() : "");
+    const preset = presetOf(raw.presetTaskId) || presetOf(raw.id);
+    return preset ? { op: "form", kind: raw.kind, presetTaskId: preset } : { op: "form", kind: raw.kind };
   }
   if (op === "draft-open") return { op: "draft-open" };
 
@@ -196,17 +201,12 @@ export function parsePoolPanelActionValue(
     // force 只认真布尔：字符串 "true" 不当成强删，避免误删保护被绕过
     return { op: "collection-delete-confirm", name, force: raw.force === true };
   }
-  if (op === "collection-delete-pick") {
-    const name = strOf(raw.name);
-    return name ? { op: "collection-delete-pick", name } : undefined;
-  }
-  if (op === "collection-delete-confirm") {
-    const name = strOf(raw.name);
-    // force 只认布尔 true：字符串 "true" 之类一律当 false，避免误强删
-    return name ? { op: "collection-delete-confirm", name, force: raw.force === true } : undefined;
-  }
   if (op === "task-rename-form") return { op: "task-rename-form" };
-  if (op === "task-leave-form") return { op: "task-leave-form" };
+  if (op === "task-leave-form") {
+    const presetOf = (input: unknown): string => (typeof input === "string" ? input.trim() : "");
+    const preset = presetOf(raw.presetTaskId) || presetOf(raw.id);
+    return preset ? { op: "task-leave-form", presetTaskId: preset } : { op: "task-leave-form" };
+  }
   if (op === "task-delete-pick") {
     const id = strOf(raw.id);
     return id ? { op: "task-delete-pick", id } : undefined;

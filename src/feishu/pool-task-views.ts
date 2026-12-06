@@ -64,7 +64,26 @@ export function buildTaskDetailView(
       ],
     });
   } else {
-    items.push({ kind: "text", content: `已在「${kindLabel(detail.stage)}」，不能再改名/删除；要回退先点「撤销推进」。` });
+    // 已推进任务也要能改归属：换版本集（群改名）与移出任务集（群保留 + 群内说明），
+    // 否则「入集自动推进」之后任务就再也退不出去了。
+    // 测试中/待发布改归属会被阶段门直接拒（版本台账会漏项）：不摆死路按钮，只说明怎么退
+    const canRegroup = detail.stage === "分析中" || detail.stage === "开发中";
+    const buttons: Array<{ label: string; action: Record<string, unknown> }> = [];
+    if (canRegroup) {
+      buttons.push({ label: "换版本集", action: { op: "form", kind: "task-move", presetTaskId: detail.id } });
+      if (detail.collection) {
+        buttons.push({ label: "移出任务集", action: { op: "task-leave-form", presetTaskId: detail.id } });
+      }
+    }
+    if (buttons.length > 0) items.push({ kind: "buttons", buttons });
+    items.push({
+      kind: "text",
+      content: canRegroup
+        ? `已在「${kindLabel(detail.stage)}」，不能再改名/删除；要回退先点「撤销推进」。`
+        : detail.stage === "已发生产"
+          ? `已在「${kindLabel(detail.stage)}」：已上线的任务不许改版本归属，要复用就新建一条任务。`
+          : `已在「${kindLabel(detail.stage)}」：测试中/待发布不能改任务集（会让版本台账漏项），先在面板点「撤销推进」退回规划中。`,
+    });
   }
   return { ok: true, view: { title: `任务详情 · ${detail.id}`, content: body, items } };
 }

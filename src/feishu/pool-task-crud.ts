@@ -171,6 +171,41 @@ export function leaveTaskCollection(
   return { ok: true, previous };
 }
 
+/**
+ * 换版本集：version 与 collection 同一次写盘（R-20261206 版本集入集自动推进）。
+ *
+ * 为什么不能靠「先 moveTaskToCollection 再 promoteToVersion」：前者只认规划中，
+ * 已推进的任务永远补不上归属，两字段会长期不一致。
+ * 已发生产不在 `allStageTasks` 里，要单独探测目录 —— 上线任务改版本号会让版本完成条数对不上。
+ */
+export function reassignTaskVersion(
+  poolRoot: string,
+  id: string,
+  target: { version: string; collection: string },
+  now: Date,
+): { ok: boolean; previous?: string; error?: string } {
+  const task = findTask(poolRoot, id);
+  if (!task) {
+    if (existsSync(join(poolRoot, "已发生产", id, "manifest.json"))) {
+      return { ok: false, error: `${id} 已上线，不允许改归属` };
+    }
+    return { ok: false, error: `找不到任务 ${id}` };
+  }
+  const version = target.version.trim();
+  const collection = target.collection.trim();
+  if (!version) return { ok: false, error: "目标版本号不能为空" };
+  if (!collection) return { ok: false, error: "目标任务集不能为空" };
+  const manifest = readJson(join(task.dir, "manifest.json"));
+  if (!manifest) return { ok: false, error: `任务 ${id} 的 manifest.json 不是合法 JSON，先修好再操作` };
+  const previous = typeof manifest.version === "string" ? manifest.version : "";
+  manifest.version = version;
+  manifest.collection = collection;
+  manifest.updated_at = now.toISOString();
+  writeFileAtomic(join(task.dir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+  debugLog("feishu.pool.task_reassigned", { id, from: previous, to: version, collection });
+  return { ok: true, previous };
+}
+
 function trashRoot(cwd: string): string {
   return join(cwd, ...TRASH_DIR);
 }

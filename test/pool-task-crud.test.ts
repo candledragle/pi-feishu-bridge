@@ -17,6 +17,7 @@ import {
   leaveTaskCollection,
   readTaskDetail,
   readTaskTrash,
+  reassignTaskVersion,
   renamePoolTask,
   restorePoolTask,
 } from "../src/feishu/pool-task-crud.ts";
@@ -175,7 +176,7 @@ test("TC-POOL-121 恢复：原路放回并从索引里移除；原路径被占�
   assert.equal(restorePoolTask(base, "20260101-000000-没这回事", new Date()).ok, false);
 });
 
-test("TC-POOL-122 详情视图：正文含关键字段，规划中给四个操作按钮，已推进只读", () => {
+test("TC-POOL-122 详情视图：正文含关键字段，规划中给四个操作按钮，已推进只给归集按钮", () => {
   const { base, root } = makeWorkspace();
   const id = addTask(root, "看详情的任务");
   // 优先级来自 Pi 侧写入，面板只读展示
@@ -196,12 +197,38 @@ test("TC-POOL-122 详情视图：正文含关键字段，规划中给四个操�
     ["task-rename-form", "task-leave-form", "task-delete-pick", "push-one"],
   );
 
-  // 已推进：不给改名/删除，只留一句说明
-  addPromotedTask(root, "R-20261201-读详情", "测试中");
+  // 已推进：不给改名/删除，但归集相关的「换版本集」「移出任务集」必须在
+  // （R-20261206 需求规则 4/5：已推进任务也要能改归属，否则两个验收项都不可达）
+  addPromotedTask(root, "R-20261201-读详情", "分析中", { collection: "v1.3.7" });
   const promoted = buildTaskDetailView(root, base, "R-20261201-读详情");
   assert.equal(promoted.ok, true);
-  assert.equal(promoted.view!.items!.some((item) => item.kind === "buttons"), false);
-  assert.ok(JSON.stringify(promoted.view!.items).includes("撤销推进"));
+  const promotedButtons = (promoted.view!.items as any[]).find((item) => item.kind === "buttons").buttons;
+  assert.deepEqual(
+    promotedButtons.map((btn: any) => btn.action.op),
+    ["form", "task-leave-form"],
+    "已推进任务只给归集按钮",
+  );
+  const promotedText = JSON.stringify(promoted.view!.items);
+  assert.ok(promotedText.includes("换版本集") && promotedText.includes("移出任务集"), promotedText);
+  assert.ok(promotedText.includes("撤销推进"));
+  // 预选必须真的被解析出来，否则用户还要在几十条里手找（发端写、收端不读 = 假绿）
+  const moveBtn = promotedButtons.find((btn: any) => btn.action.op === "form");
+  const parsedMove = parsePoolPanelActionValue(moveBtn.action, undefined) as any;
+  assert.equal(parsedMove.presetTaskId, "R-20261201-读详情");
+  const leaveBtn = promotedButtons.find((btn: any) => btn.action.op === "task-leave-form");
+  const parsedLeave = parsePoolPanelActionValue(leaveBtn.action, undefined) as any;
+  assert.equal(parsedLeave.presetTaskId, "R-20261201-读详情");
+
+  // 测试中/待发布：阶段门会拒改归属，那就别摆一个点了必失败的按钮，只说明怎么退
+  addPromotedTask(root, "R-20261205-测试中", "测试中", { collection: "v1.3.7" });
+  const testing = buildTaskDetailView(root, base, "R-20261205-测试中");
+  const testingItems = testing.view!.items as any[];
+  assert.equal(
+    testingItems.some((item) => item.kind === "buttons"),
+    false,
+    `测试中不该出现改归属按钮：${JSON.stringify(testingItems)}`,
+  );
+  assert.ok(JSON.stringify(testingItems).includes("撤销推进"), JSON.stringify(testingItems));
 
   // 找不到
   const missing = buildTaskDetailView(root, base, "R-20260101-不存在");
@@ -351,4 +378,29 @@ test("TC-POOL-127 删除确认视图：摊开池/集/目录，确认按钮带 id
   assert.equal(detail.ok, true);
   assert.equal(detail.detail!.priority, "未定级");
   assert.equal(detail.detail!.collection, "未归集");
+});
+
+test("TC-POOL-135b 换版本：任务只在已发生产目录时拒绝改归属", () => {
+  const { root } = makeWorkspace();
+  const dir = join(root, "已发生产", "R-20261201-已上线");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "manifest.json"),
+    `${JSON.stringify({ id: "R-20261201-已上线", name: "已上线", stage: "已发生产", version: "v1.3.6", collection: "v1.3.6" }, null, 2)}\n`,
+    "utf8",
+  );
+  const moved = reassignTaskVersion(root, "R-20261201-已上线", { version: "v1.3.7", collection: "v1.3.7" }, new Date());
+  assert.equal(moved.ok, false);
+  assert.match(String(moved.error), /已上线/);
+});
+
+test("TC-POOL-138b 换版本：目标版本或任务集为空直接拒绝，不写半套字段", () => {
+  const { root } = makeWorkspace();
+  const id = addTask(root, "校验空字段");
+  const noVersion = reassignTaskVersion(root, id, { version: "  ", collection: "v1.3.7" }, new Date());
+  assert.equal(noVersion.ok, false);
+  assert.match(String(noVersion.error), /版本号不能为空/);
+  const noCollection = reassignTaskVersion(root, id, { version: "v1.3.7", collection: "" }, new Date());
+  assert.equal(noCollection.ok, false);
+  assert.match(String(noCollection.error), /任务集不能为空/);
 });
