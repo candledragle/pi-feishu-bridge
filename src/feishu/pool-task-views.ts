@@ -75,14 +75,16 @@ export function buildTaskDetailView(
         buttons.push({ label: "移出任务集", action: { op: "task-leave-form", presetTaskId: detail.id } });
       }
     }
+    // 删除对所有阶段开放（2026-12-06）：整目录进回收站可恢复，需求群不解散
+    buttons.push({ label: "删除", action: { op: "task-delete-pick", id: detail.id } });
     if (buttons.length > 0) items.push({ kind: "buttons", buttons });
     items.push({
       kind: "text",
       content: canRegroup
-        ? `已在「${kindLabel(detail.stage)}」，不能再改名/删除；要回退先点「撤销推进」。`
+        ? `已在「${kindLabel(detail.stage)}」，不能再改名；要回退先点「撤销推进」。删除只是移进回收站，可恢复。`
         : detail.stage === "已发生产"
           ? `已在「${kindLabel(detail.stage)}」：已上线的任务不许改版本归属，要复用就新建一条任务。`
-          : `已在「${kindLabel(detail.stage)}」：测试中/待发布不能改任务集（会让版本台账漏项），先在面板点「撤销推进」退回规划中。`,
+          : `已在「${kindLabel(detail.stage)}」：不能改任务集（会让版本台账漏项），先在面板点「撤销推进」退回分析中；删除只是移进回收站，可恢复。`,
     });
   }
   return { ok: true, view: { title: `任务详情 · ${detail.id}`, content: body, items } };
@@ -146,17 +148,16 @@ export function buildDeleteConfirmView(
   const result = readTaskDetail(poolRoot, id);
   if (!result.ok || !result.detail) return { ok: false, error: result.error ?? "读任务详情失败" };
   const detail = result.detail;
-  if (detail.stage !== PLANNING_STAGE_DIR) {
-    return { ok: false, error: `任务 ${id} 已在「${kindLabel(detail.stage)}」，不能删除` };
-  }
+  // 2026-12-06：任何阶段都能删（已发生产的任务不在池里，走不到这里）；需求群不随删除解散
   const body = [
     `即将删除 **${detail.id}** · ${detail.name}`,
     "",
+    `- 阶段：${kindLabel(detail.stage)}`,
     `- 池：${detail.pool || "—"}`,
     `- 任务集：${detail.collection}`,
     `- 目录：\`${shortPath(cwd, detail.dir)}\``,
     "",
-    "目录会整份移到回收站（`.pi/feishu/trash/pool/`），可在「最近删除」里恢复。",
+    "目录会整份移到回收站（`.pi/feishu/trash/pool/`），可在「最近删除」里恢复；该任务的需求群不会被解散。",
   ].join("\n");
   return {
     ok: true,

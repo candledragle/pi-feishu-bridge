@@ -243,7 +243,11 @@ function writeTaskTrash(cwd: string, entries: TrashEntry[]): void {
 }
 
 /**
- * 软删除：把《规划中》的任务目录整份移到回收站，并在 index.json 记一笔。
+ * 软删除：把任务目录整份移到回收站，并在 index.json 记一笔。
+ *
+ * 2026-12-06 黄智样要求「查看全部任务的列表里所有任务都有删除功能」：任何阶段都能删
+ * （分析中/开发中/测试中/待发布），只有已发生产的任务不在池里、删不到。
+ * 删除 = 整目录进 `.pi/feishu/trash/pool/`，可在「最近删除」里恢复；需求群不随删除解散。
  * 用 rename（同卷秒完成）；跨卷（EXDEV）时退化成「复制 + 删源」，两条路径都失败才报错。
  */
 export function deletePoolTask(input: {
@@ -256,12 +260,6 @@ export function deletePoolTask(input: {
   const { poolRoot, cwd, id, now } = input;
   const task = allStageTasks(poolRoot).find((item) => item.id === id);
   if (!task) return { ok: false, error: `找不到任务 ${id}` };
-  if (task.stage !== PLANNING_STAGE_DIR) {
-    return {
-      ok: false,
-      error: `任务 ${id} 已在「${task.stage}」，不能删除（只有规划中的任务能删；已推进的请先「撤销推进」）`,
-    };
-  }
   const trashId = `${stampOf(now)}-${id}`;
   const toDir = join(trashRoot(cwd), trashId);
   mkdirSync(trashRoot(cwd), { recursive: true });

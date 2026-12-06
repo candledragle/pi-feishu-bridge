@@ -145,9 +145,9 @@ export type PoolPanelViewItem =
 /**
  * 一行任务右侧的按钮。
  *
- * 2026-12-06 黄智样要求「全部任务列表里每条都有移动任务集的能力」：规划中给
- * 详情 / 推进到版本 / 移入任务集 / 删除；已推进任务给详情 / 移入任务集（仅分析中、开发中，
- * 测试中与待发布改归属会让版本台账漏项，与详情页同一道门禁）。删除暂只给规划中。
+ * 2026-12-06 黄智样要求「全部任务列表里每条都有移动任务集的能力 + 删除功能」：
+ * 规划中给 详情 / 推进到版本 / 移入任务集 / 删除；已推进任务给 详情 / 移入任务集（仅分析中、开发中，
+ * 测试中与待发布改归属会让版本台账漏项，与详情页同一道门禁）/ 删除（所有阶段都给，进回收站可恢复）。
  *
  * 为什么行内按钮数要克制：卡片 2.0 单卡元素上限 200（超了 400 / ErrCode 11310），
  * 一行 = column_set + 两列 + 文字 + N 个按钮 = 4 + N 个元素，每页条数由 `LIST_PAGE_SIZE` 压死。
@@ -167,7 +167,8 @@ export function taskRowButtons(
   if (planning || stage === "分析中" || stage === "开发中") {
     buttons.push({ label: "移入任务集", action: { op: "form", kind: "task-move", presetTaskId: id } });
   }
-  if (planning) buttons.push({ label: "删除", action: { op: "task-delete-pick", id } });
+  // 删除对所有阶段开放：整目录进回收站（可恢复），需求群不随删除解散
+  buttons.push({ label: "删除", action: { op: "task-delete-pick", id } });
   return buttons;
 }
 

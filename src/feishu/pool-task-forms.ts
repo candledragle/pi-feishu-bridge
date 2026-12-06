@@ -64,7 +64,7 @@ const META: Record<Extract<PoolPanelFormKind, "task-rename" | "task-leave" | "ta
   },
   "task-delete": {
     title: "删除任务",
-    hint: "选一条**规划中**的任务，下一步会再确认一次；删除是移进回收站，可恢复。",
+    hint: "选一条任务（含已推进的），下一步会再确认一次；删除是整份移进回收站，可恢复，需求群不解散。",
   },
 };
 
@@ -94,7 +94,12 @@ export function buildTaskForm(
     const extra = (options.extraTasks ?? []).filter((task) => !seen.has(task.id));
     elements.push(taskSelect([...collected, ...extra], "选要移出任务集的任务", options.presetTaskId));
   }
-  if (kind === "task-delete") elements.push(taskSelect(planning, "选要删除的任务", options.presetTaskId));
+  if (kind === "task-delete") {
+    // 已推进任务也要能删（2026-12-06）：planning + 已推进，去重后一起列出
+    const seenIds = new Set(planning.map((task) => task.id));
+    const extra = (options.extraTasks ?? []).filter((task) => !seenIds.has(task.id));
+    elements.push(taskSelect([...planning, ...extra], "选要删除的任务", options.presetTaskId));
+  }
   // 过滤后可能没有可选项（比如所有任务都未归集）
   const select = elements[0];
   const optionsCount = select && Array.isArray(select.options) ? (select.options as unknown[]).length : 0;

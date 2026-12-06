@@ -307,14 +307,18 @@ export function formElements(
       panel: true,
       ...(options.cwd ? { cwd: options.cwd } : {}),
       ...(form.presetTaskId ? { presetTaskId: form.presetTaskId } : {}),
-      // 已推进且已归集的任务也要能「移出任务集」：它们不在 planning 里
-      extraTasks: (form.data?.promoted ?? []).filter((item) => item.collection).map((item) => ({ id: item.id, name: item.name })),
+      // 已推进任务不在 planning 里：移出集只需已归集的，删任务要全部（含未归集）
+      extraTasks: (form.data?.promoted ?? [])
+        .filter((item) => (form.kind === "task-leave" ? Boolean(item.collection) : true))
+        .map((item) => ({ id: item.id, name: item.name })),
     });
     if (!built) {
       const empty =
         form.kind === "task-leave"
           ? "现在没有已归集的任务（规划中与已推进的都算），不用移出。"
-          : "规划中的池子里没有可操作的任务，先在「任务」页建一个。";
+          : form.kind === "task-delete"
+            ? "池里没有可删除的任务（规划中与已推进的都算）。"
+            : "规划中的池子里没有可操作的任务，先在「任务」页建一个。";
       return [{ tag: "markdown", content: empty }];
     }
     return [

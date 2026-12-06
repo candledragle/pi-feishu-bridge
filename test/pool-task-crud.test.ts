@@ -118,7 +118,7 @@ test("TC-POOL-119 移出任务集：collection 置空，未归集时明确报错
   assert.match(String(again.error), /本来就没归集/);
 });
 
-test("TC-POOL-120 删除：规划中任务整份移进回收站并记账，已推进任务拒删", () => {
+test("TC-POOL-120 删除：任何阶段都能整份移进回收站并记账（含已推进）", () => {
   const { base, root } = makeWorkspace();
   const id = addTask(root, "要删的任务");
   const dir = join(root, "规划中", id);
@@ -136,13 +136,15 @@ test("TC-POOL-120 删除：规划中任务整份移进回收站并记账，已�
   assert.equal(entries[0].deletedBy, "黄智样");
   assert.equal(entries[0].fromDir, dir);
 
-  // 已推进任务：即使存在也不允许删，错误信息要指路「撤销推进」
+  // 已推进任务也能删（2026-12-06）：整目录进回收站，index 记第二笔
   const promoted = addPromotedTask(root, "R-20261201-已推进", "开发中");
-  const refused = deletePoolTask({ poolRoot: root, cwd: base, id: "R-20261201-已推进", now: new Date() });
-  assert.equal(refused.ok, false);
-  assert.match(String(refused.error), /撤销推进/);
-  assert.equal(existsSync(promoted), true);
-  assert.equal(readTaskTrash(base).length, 1, "被拒的删除不能记账");
+  const removed = deletePoolTask({ poolRoot: root, cwd: base, id: "R-20261201-已推进", now: new Date() });
+  assert.equal(removed.ok, true, removed.error);
+  assert.equal(existsSync(promoted), false, "已推进任务的原目录也要消失");
+  assert.equal(readTaskTrash(base).length, 2, "两次删除各记一笔");
+
+  // 不在池里的阶段（已发生产）找不到，不进回收站
+  assert.equal(deletePoolTask({ poolRoot: root, cwd: base, id: "R-不存在", now: new Date() }).ok, false);
 });
 
 test("TC-POOL-121 恢复：原路放回并从索引里移除；原路径被占用时拒绝", () => {
@@ -197,7 +199,7 @@ test("TC-POOL-122 详情视图：正文含关键字段，规划中给四个操�
     ["task-rename-form", "task-leave-form", "task-delete-pick", "push-one"],
   );
 
-  // 已推进：不给改名/删除，但归集相关的「换版本集」「移出任务集」必须在
+  // 已推进：不给改名，但「换版本集」「移出任务集」「删除」必须在
   // （R-20261206 需求规则 4/5：已推进任务也要能改归属，否则两个验收项都不可达）
   addPromotedTask(root, "R-20261201-读详情", "分析中", { collection: "v1.3.7" });
   const promoted = buildTaskDetailView(root, base, "R-20261201-读详情");
@@ -205,8 +207,8 @@ test("TC-POOL-122 详情视图：正文含关键字段，规划中给四个操�
   const promotedButtons = (promoted.view!.items as any[]).find((item) => item.kind === "buttons").buttons;
   assert.deepEqual(
     promotedButtons.map((btn: any) => btn.action.op),
-    ["form", "task-leave-form"],
-    "已推进任务只给归集按钮",
+    ["form", "task-leave-form", "task-delete-pick"],
+    "已推进任务给归集按钮 + 删除（删除进回收站可恢复）",
   );
   const promotedText = JSON.stringify(promoted.view!.items);
   assert.ok(promotedText.includes("换版本集") && promotedText.includes("移出任务集"), promotedText);
@@ -219,15 +221,15 @@ test("TC-POOL-122 详情视图：正文含关键字段，规划中给四个操�
   const parsedLeave = parsePoolPanelActionValue(leaveBtn.action, undefined) as any;
   assert.equal(parsedLeave.presetTaskId, "R-20261201-读详情");
 
-  // 测试中/待发布：阶段门会拒改归属，那就别摆一个点了必失败的按钮，只说明怎么退
+  // 测试中/待发布：阶段门会拒改归属，那就别摆一个点了必失败的按钮，只说明怎么退；
+  // 但删除对所有阶段开放，所以按钮行里只允许「删除」
   addPromotedTask(root, "R-20261205-测试中", "测试中", { collection: "v1.3.7" });
   const testing = buildTaskDetailView(root, base, "R-20261205-测试中");
   const testingItems = testing.view!.items as any[];
-  assert.equal(
-    testingItems.some((item) => item.kind === "buttons"),
-    false,
-    `测试中不该出现改归属按钮：${JSON.stringify(testingItems)}`,
-  );
+  const testingOps = testingItems
+    .filter((item) => item.kind === "buttons")
+    .flatMap((item: any) => item.buttons.map((btn: any) => btn.action.op));
+  assert.deepEqual(testingOps, ["task-delete-pick"], `测试中只该有删除按钮：${JSON.stringify(testingItems)}`);
   assert.ok(JSON.stringify(testingItems).includes("撤销推进"), JSON.stringify(testingItems));
 
   // 找不到
@@ -236,7 +238,7 @@ test("TC-POOL-122 详情视图：正文含关键字段，规划中给四个操�
   assert.match(String(missing.error), /回收站/);
 });
 
-test("TC-POOL-123 集内明细：跨阶段列出，规划中带推进/移集/删除、已推进只给详情", () => {
+test("TC-POOL-123 集内明细：跨阶段列出，规划中带推进/移集/删除、已推进给详情+删除", () => {
   const { root } = makeWorkspace();
   assert.equal(ensureCollection(root, "跨阶段集", new Date()).ok, true);
   addTask(root, "规划中的集内任务", "跨阶段集");
@@ -248,14 +250,14 @@ test("TC-POOL-123 集内明细：跨阶段列出，规划中带推进/移集/删
   assert.equal(taskRows.length, 2, "规划中与已推进都要列出来");
   assert.ok(String(view.title).includes("2 条"));
   // 渲染后每行右侧与标题同一行放按钮：规划中四个（详情/推进/移入任务集/删除），
-  // 已推进（测试中）只一个（详情）—— 测试中改归属会让版本台账漏项，不摆移集按钮
+  // 已推进（测试中）两个（详情/删除）—— 测试中改归属会让版本台账漏项，不摆移集按钮
   const elements = (viewPanel(view) as any).elements as any[];
   const rowButtonOps = elements
     .filter((el: any) => el.tag === "column_set" && el.columns?.[1]?.elements?.[0]?.tag === "button")
     .map((el: any) => (el.columns[1].elements as any[]).map((btn: any) => btn.behaviors[0].value.op));
   assert.deepEqual(rowButtonOps, [
     ["task-detail", "push-one", "form", "task-delete-pick"],
-    ["task-detail"],
+    ["task-detail", "task-delete-pick"],
   ]);
 
   const empty = buildCollectionDetailView(root, "没这个集");
@@ -356,7 +358,7 @@ test("TC-POOL-126 面板回调解析：新 op 认合法值、拒空值", () => {
   assert.equal(parsePoolPanelActionValue({ op: "task-nuke", id: "R-1" }), undefined);
 });
 
-test("TC-POOL-127 删除确认视图：摊开池/集/目录，确认按钮带 id，已推进拒出确认页", () => {
+test("TC-POOL-127 删除确认视图：摊开阶段/池/集/目录，确认按钮带 id，已推进也能出确认页", () => {
   const { base, root } = makeWorkspace();
   assert.equal(ensureCollection(root, "确认集", new Date()).ok, true);
   const id = addTask(root, "确认删除的任务", "确认集");
@@ -368,10 +370,12 @@ test("TC-POOL-127 删除确认视图：摊开池/集/目录，确认按钮带 id
   assert.deepEqual(buttons[0].action, { op: "task-delete-confirm", id });
   assert.deepEqual(buttons[1].action, { op: "page", page: "tasks" }, "取消要能回到任务页");
 
-  addPromotedTask(root, "R-20261201-不能删", "待发布");
-  const refused = buildDeleteConfirmView(root, base, "R-20261201-不能删");
-  assert.equal(refused.ok, false);
-  assert.match(String(refused.error), /不能删除/);
+  // 已推进（待发布）也要能出确认页，并且正文要标出阶段与「群不解散」
+  addPromotedTask(root, "R-20261201-可删", "待发布");
+  const promoted = buildDeleteConfirmView(root, base, "R-20261201-可删");
+  assert.equal(promoted.ok, true, promoted.error);
+  assert.ok(promoted.view!.content.includes("待发布"), promoted.view!.content);
+  assert.ok(promoted.view!.content.includes("需求群不会被解散"), promoted.view!.content);
 
   // 详情里的未归集/未定级兜底文案
   const plain = addTask(root, "没优先级");

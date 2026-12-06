@@ -252,8 +252,8 @@ test("TC-POOL-129 已推进的任务也出现在「全部任务」里：标阶�
   assert.ok(!/^\d+\. /.test(promotedRow.text), "已推进任务不占命令序号");
   assert.deepEqual(
     promotedRow.buttons.map((btn) => btn.behaviors[0].value.op),
-    ["task-detail", "form"],
-    "已推进任务（分析中）可看详情、可移入任务集，不能再推进/删除",
+    ["task-detail", "form", "task-delete-pick"],
+    "已推进任务（分析中）可看详情、移入任务集、删除，不能再推进",
   );
 
   // 规划中那条不受影响：序号 1，四个按钮齐全
