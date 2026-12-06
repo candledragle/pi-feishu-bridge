@@ -86,6 +86,8 @@ export interface ConversationRuntime {
 
   newConversation(key: string, onReply: (text: string) => Promise<void>): Promise<void>;
 
+  renameConversation?(key: string, title: string | undefined, onReply: (text: string) => Promise<void>): Promise<void>;
+
   listResumeSessions(key: string, scope: ResumeScope, page: number): Promise<ResumeSessionPage>;
 
   /**

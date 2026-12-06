@@ -301,6 +301,17 @@ export class FeishuMessageHandler {
       return true;
     }
 
+    if (command.name === "rename") {
+      if (!this.conversations.renameConversation) {
+        await transport.replyText(msg.messageId, "当前运行时不支持重命名会话。");
+        return true;
+      }
+      await this.conversations.renameConversation(key, command.title, async (reply) => {
+        await transport.replyText(msg.messageId, reply);
+      });
+      return true;
+    }
+
     if (command.name === "stop") {
       await this.conversations.stopConversation(key, async (reply) => {
         await transport.replyText(msg.messageId, reply);
