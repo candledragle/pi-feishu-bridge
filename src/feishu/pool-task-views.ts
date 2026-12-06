@@ -10,6 +10,7 @@ import { allStageTasks, PLANNING_STAGE_DIR } from "./requirement-pool.ts";
 import { readTaskDetail, readTaskTrash } from "./pool-task-crud.ts";
 import type { PoolPanelView, PoolPanelViewItem } from "./pool-panel-types.ts";
 import { taskRowButtons } from "./pool-panel-types.ts";
+import { poolCompactLabel, poolDetailLabel } from "./pool-types.ts";
 
 /** 详情正文里最多列几个文件，再多就折成一句提示（卡片有体积上限） */
 const MAX_DETAIL_FILES = 12;
@@ -42,7 +43,7 @@ export function buildTaskDetailView(
   const body = [
     `**ID**：${detail.id}`,
     `**名称**：${detail.name}`,
-    `**池**：${detail.pool || "—"}`,
+    `**池**：${poolDetailLabel(detail.pool, detail.stage)}`,
     `**任务集**：${detail.collection}`,
     `**阶段**：${kindLabel(detail.stage)}`,
     `**版本**：${detail.version}`,
@@ -123,7 +124,7 @@ export function buildCollectionDetailView(
     kind: "task",
     id: task.id,
     // 序号用全集序号：翻到第 2 页接着 6、7… 数，跟人翻纸的直觉一致
-    text: `${start + index + 1}. ${task.id}\n${task.name} · ${kindLabel(task.stage)} · ${task.pool || "—"}`,
+    text: `${start + index + 1}. ${task.id}\n${task.name} · ${kindLabel(task.stage)} · ${poolCompactLabel(task.pool, task.stage)}`,
     buttons: taskRowButtons(task.id, task.stage),
   }));
   if (totalPages > 1) {
@@ -178,7 +179,7 @@ export function buildDeleteConfirmView(
     `即将删除 **${detail.id}** · ${detail.name}`,
     "",
     `- 阶段：${kindLabel(detail.stage)}`,
-    `- 池：${detail.pool || "—"}`,
+    `- 池：${poolDetailLabel(detail.pool, detail.stage)}`,
     `- 任务集：${detail.collection}`,
     `- 目录：\`${shortPath(cwd, detail.dir)}\``,
     "",

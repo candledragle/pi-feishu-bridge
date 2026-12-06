@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createPlannedTask, readPoolTasks } from "../src/feishu/requirement-pool.ts";
+import { createPlannedTask, moveCollectionToPool, moveTaskToPool, readPoolTasks } from "../src/feishu/requirement-pool.ts";
 import {
   deletePoolTask,
   leaveTaskCollection,
@@ -409,4 +409,53 @@ test("TC-POOL-138b 换版本：目标版本或任务集为空直接拒绝，不�
   const noCollection = reassignTaskVersion(root, id, { version: "v1.3.7", collection: "" }, new Date());
   assert.equal(noCollection.ok, false);
   assert.match(String(noCollection.error), /任务集不能为空/);
+});
+
+test("TC-POOL-166 池只对规划中任务显示：已推进不再显示裸池名，给「退回规划中」说明", () => {
+  const { base, root } = makeWorkspace();
+  // 规划中：池就是当前归属，直接显示池名
+  const planningId = addTask(root, "规划中的任务");
+  const planning = buildTaskDetailView(root, base, planningId);
+  const planningBody = planning.view!.content;
+  assert.ok(planningBody.includes("**池**：临时池"), `规划中要显示池名：${planningBody}`);
+  assert.ok(!planningBody.includes("退回规划中"), "规划中不需要退回落点说明");
+
+  // 已推进：池不代表当前归属，只说明退回落点（避免出现「池=版本池 + 阶段=开发中」的误解）
+  addPromotedTask(root, "R-20261201-已推进池", "开发中", { collection: "池口径集" });
+  const promoted = buildTaskDetailView(root, base, "R-20261201-已推进池");
+  const promotedBody = promoted.view!.content;
+  assert.ok(!promotedBody.includes("**池**：版本池"), `已推进任务不该再显示裸池名：${promotedBody}`);
+  assert.ok(promotedBody.includes("退回规划中"), `已推进任务要说明池只在退回时生效：${promotedBody}`);
+
+  // 删除确认页同一口径
+  const confirm = buildDeleteConfirmView(root, base, "R-20261201-已推进池");
+  assert.ok(confirm.view!.content.includes("退回规划中"), confirm.view!.content);
+
+  // 集内明细行：规划中给池名，已推进给「—」
+  const { view } = buildCollectionDetailView(root, "池口径集");
+  const rows = (view.items as any[]).filter((item) => item.kind === "task");
+  assert.deepEqual(rows.map((row) => row.text), [
+    "1. R-20261201-已推进池\n已推进任务 · 开发中 · —",
+  ]);
+});
+
+test("TC-POOL-167 换池提示：已推进任务改池只在退回规划中时生效", () => {
+  const { root } = makeWorkspace();
+  // 规划中换池：不需要额外说明
+  const planningId = addTask(root, "规划中换池");
+  assert.equal(moveTaskToPool(root, planningId, "版本池").note, "");
+
+  // 已推进换池：必须回一句「只在退回规划中时生效」
+  addPromotedTask(root, "R-20261201-已推进换池", "测试中");
+  const promoted = moveTaskToPool(root, "R-20261201-已推进换池", "临时池");
+  assert.equal(promoted.ok, true);
+  assert.ok(String(promoted.note).includes("退回规划中"), String(promoted.note));
+
+  // 集内整体换池：分别统计规划中与已推进的条数，好让文案说清楚
+  addTask(root, "集内规划中", "混池集");
+  addPromotedTask(root, "R-20261201-集内已推进", "开发中", { collection: "混池集", pool: "临时池" });
+  const moved = moveCollectionToPool(root, "混池集", "版本池", new Date());
+  assert.equal(moved.ok, true);
+  assert.equal(moved.moved, 2, "规划中与已推进都要改字段（否则退回时带旧池）");
+  assert.equal(moved.promotedMoved, 1, "已推进的单独计数");
 });

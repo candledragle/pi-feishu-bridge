@@ -503,8 +503,15 @@ export function moveTaskToPool(
   // （同一个任务集可以同时装临时池与版本池的任务，所以这里没有任何「集跟着换池」的连带动作）。
 
   writeFileAtomic(join(dir, "manifest.json"), `${JSON.stringify(data, null, 2)}\n`);
-  debugLog("feishu.pool.moved", { id, pool, collection });
-  return { ok: true, id, note: "" };
+  // 池只对规划中任务有意义（2026-12-06 口径收口）：已推进任务改池不会出现在任何池清单里，
+  // 只在它退回规划中时生效 —— 必须回一句说明，否则用户以为任务已经挪到另一个池了。
+  const stage = basename(dirname(dir));
+  const note =
+    stage && stage !== PLANNING_STAGE_DIR
+      ? `该任务已在${stage}，池改成${pool}只在它退回规划中时生效`
+      : "";
+  debugLog("feishu.pool.moved", { id, pool, collection, stage });
+  return { ok: true, id, note };
 }
 
 /**
@@ -714,12 +721,13 @@ export function moveCollectionToPool(
   collection: string,
   pool: PoolName,
   now: Date,
-): { ok: boolean; moved: number; already?: boolean; error?: string } {
+): { ok: boolean; moved: number; promotedMoved?: number; already?: boolean; error?: string } {
   const name = collection.trim();
   const record = findCollection(poolRoot, name);
   const tasks = allStageTasks(poolRoot).filter((task) => task.collection === name);
   if (!record && tasks.length === 0) return { ok: false, moved: 0, error: `找不到任务集「${name}」` };
   let moved = 0;
+  let promotedMoved = 0;
   let already = true;
   // 集与池是跨阶段字段，已推进任务也要一起改，否则撤销回来会带着旧池
   for (const task of tasks) {
@@ -732,9 +740,11 @@ export function moveCollectionToPool(
     data.updated_at = now.toISOString();
     writeFileAtomic(file, `${JSON.stringify(data, null, 2)}\n`);
     moved += 1;
+    // 已推进任务的池只在退回规划中时生效（2026-12-06 口径收口）：单独计数，好让调用方说明
+    if (task.stage && task.stage !== PLANNING_STAGE_DIR) promotedMoved += 1;
   }
-  debugLog("feishu.pool.collection_tasks_moved", { collection: name, pool, moved });
-  return already ? { ok: true, moved: 0, already: true } : { ok: true, moved };
+  debugLog("feishu.pool.collection_tasks_moved", { collection: name, pool, moved, promotedMoved });
+  return already ? { ok: true, moved: 0, already: true } : { ok: true, moved, promotedMoved };
 }
 
 
@@ -1255,7 +1265,11 @@ export function runPoolCommand(
       const moved = moveCollectionToPool(pool.root, command.collection, command.pool, new Date());
       if (!moved.ok) return moved.error;
       if (moved.already) return `任务集「${command.collection}」下的任务本来就在${command.pool}，没有变化。`;
-      return `已把任务集「${command.collection}」下的 ${moved.moved} 个任务移到${command.pool}（任务集本身不属于池）。`;
+      // 池只对规划中任务有意义（2026-12-06 口径收口）：已推进的那些不会出现在池清单里，只说清楚
+      const promoted = moved.promotedMoved
+        ? `；其中 ${moved.promotedMoved} 个已推进，它们的池只在退回规划中时生效`
+        : "";
+      return `已把任务集「${command.collection}」下的 ${moved.moved} 个任务移到${command.pool}（任务集本身不属于池）${promoted}。`;
     }
     case "add": {
       const draft = readPoolDraft(cwd);
