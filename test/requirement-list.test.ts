@@ -1,7 +1,10 @@
 /**
- * 需求清单九条命令的纯函数与读池回归（需求 R-20261128-飞书斜杠需求筛选）。
+ * 需求清单命令的纯函数与读池回归（需求 R-20261128-飞书斜杠需求筛选）。
  *
- * 覆盖 `04-测试.md` 的 TC-REQLIST-01~13、21、22：解析、归一、过滤、排序、截断、文案、读池容错与去重。
+ * 覆盖 `04-测试.md` 的 TC-REQLIST-01~13、21、22：解析、过滤、排序、截断、文案、读池容错与去重。
+ * 2026-12-06 用户要求「去掉优先级这个功能」：TC-REQLIST-05（优先级归一）与
+ * TC-REQLIST-07（按优先级过滤）改成**反向**用例 —— 存量 manifest 里的 `priority`
+ * 必须被彻底忽略（既不出现在清单里，也不能再当筛选条件），否则删了功能却留下半截行为。
  * 读池用例一律用系统临时目录造 fixture，不依赖本仓真实需求池。
  */
 import test from "node:test";
@@ -12,7 +15,6 @@ import { join } from "node:path";
 import {
   filterRequirements,
   formatRequirementList,
-  normalizePriority,
   parseRequirementListCommand,
   readRequirements,
   resolvePoolRoot,
@@ -45,7 +47,6 @@ function record(over: Partial<RequirementRecord> & { id: string }): RequirementR
   return {
     name: over.id,
     status: "开发中",
-    priority: "未定级",
     requester: "",
     ...over,
   } as RequirementRecord;
@@ -61,14 +62,10 @@ test("TC-REQLIST-01 /req-dev 解析为按状态筛选", () => {
 });
 
 // TC-REQLIST-02
-test("TC-REQLIST-02 其余状态与优先级命令", () => {
+test("TC-REQLIST-02 其余状态命令（优先级命令已删除，由 TC-REQLIST-05 反向覆盖）", () => {
   assert.deepEqual(parseRequirementListCommand("/req-analysis"), { kind: "status", status: "分析中" });
   assert.deepEqual(parseRequirementListCommand("/req-test"), { kind: "status", status: "测试中" });
   assert.deepEqual(parseRequirementListCommand("/req-release"), { kind: "status", status: "待发布" });
-  assert.deepEqual(parseRequirementListCommand("/req-p0"), { kind: "priority", priority: "P0" });
-  assert.deepEqual(parseRequirementListCommand("/req-p1"), { kind: "priority", priority: "P1" });
-  assert.deepEqual(parseRequirementListCommand("/req-p2"), { kind: "priority", priority: "P2" });
-  assert.deepEqual(parseRequirementListCommand("/req-p3"), { kind: "priority", priority: "P3" });
 });
 
 // TC-REQLIST-03
@@ -101,24 +98,25 @@ test("TC-REQLIST-04 缺参数 / 多余参数 / 非本模块命令", () => {
   assert.equal(parseRequirementListCommand("req-release 什么时候发"), undefined);
 });
 
-// TC-REQLIST-05
-test("TC-REQLIST-05 优先级归一：大小写不敏感、非法与缺失一律未定级", () => {
-  assert.equal(normalizePriority("p1"), "P1");
-  assert.equal(normalizePriority("P1"), "P1");
-  assert.equal(normalizePriority("  p3 "), "P3");
-  assert.equal(normalizePriority(""), "未定级");
-  assert.equal(normalizePriority("P9"), "未定级");
-  assert.equal(normalizePriority(undefined), "未定级");
-  assert.equal(normalizePriority(2), "未定级");
+// TC-REQLIST-05（2026-12-06 改写：优先级功能删除后的反向用例）
+test("TC-REQLIST-05 优先级已删除：/req-p0~p3 不再解析，manifest 的 priority 字段被忽略", () => {
+  for (const text of ["/req-p0", "/req-p1", "/req-p2", "/req-p3"]) {
+    assert.equal(parseRequirementListCommand(text), undefined, `${text} 必须失效`);
+  }
+  // 存量 manifest 里带 priority 的老数据：读池不能再把它读进记录（否则清单里会残留一段等级）
+  const root = makePool();
+  writeManifest(root, "开发中", "R-legacy", { id: "R-legacy", name: "老数据", priority: "P1" });
+  const got = readRequirements(root);
+  assert.equal(got.length, 1);
+  assert.equal("priority" in got[0], false, `记录里不该再有 priority 字段：${JSON.stringify(got[0])}`);
 });
 
-// 过滤用例共用 fixture：A 开发中/P1/苏文广、B 分析中/P1/黄智样、
-// C 测试中/未定级/苏文广、D 待发布/P2/李四
+// 过滤用例共用 fixture：A 开发中/苏文广、B 分析中/黄智样、C 测试中/苏文广、D 待发布/李四
 const FILTER_FIXTURE: RequirementRecord[] = [
-  record({ id: "R-20261128-a", name: "甲", status: "开发中", priority: "P1", requester: "苏文广" }),
-  record({ id: "R-20261128-b", name: "乙", status: "分析中", priority: "P1", requester: "黄智样" }),
-  record({ id: "R-20261128-c", name: "丙", status: "测试中", priority: "未定级", requester: "苏文广" }),
-  record({ id: "R-20261127-d", name: "丁", status: "待发布", priority: "P2", requester: "李四" }),
+  record({ id: "R-20261128-a", name: "甲", status: "开发中", requester: "苏文广" }),
+  record({ id: "R-20261128-b", name: "乙", status: "分析中", requester: "黄智样" }),
+  record({ id: "R-20261128-c", name: "丙", status: "测试中", requester: "苏文广" }),
+  record({ id: "R-20261127-d", name: "丁", status: "待发布", requester: "李四" }),
 ];
 
 // TC-REQLIST-06
@@ -127,10 +125,15 @@ test("TC-REQLIST-06 按状态过滤只返该阶段", () => {
   assert.deepEqual(got.map((r) => r.id), ["R-20261128-a"]);
 });
 
-// TC-REQLIST-07
-test("TC-REQLIST-07 按优先级过滤，未定级不出现", () => {
-  const got = filterRequirements(FILTER_FIXTURE, { kind: "priority", priority: "P1" });
-  assert.deepEqual(got.map((r) => r.id).sort(), ["R-20261128-a", "R-20261128-b"]);
+// TC-REQLIST-07（2026-12-06 改写：优先级功能删除后不再有按优先级过滤）
+test("TC-REQLIST-07 只剩状态与提出人两种筛选，优先级筛选入口不存在", () => {
+  assert.deepEqual(
+    filterRequirements(FILTER_FIXTURE, { kind: "status", status: "分析中" }).map((r) => r.id),
+    ["R-20261128-b"],
+  );
+  // 类型层面已无 priority 分支：传进去也只可能是运行期脏数据，此时应返回空数组而不是忽略条件
+  const dirty = filterRequirements(FILTER_FIXTURE, { kind: "priority", priority: "P1" } as never);
+  assert.deepEqual(dirty, []);
 });
 
 // TC-REQLIST-08
@@ -141,20 +144,20 @@ test("TC-REQLIST-08 按提出人过滤，查不到给空数组", () => {
 });
 
 // TC-REQLIST-09
-test("TC-REQLIST-09 文案：首行条数、四段条目、排序与占位值", () => {
+test("TC-REQLIST-09 文案：首行条数、三段条目、排序与占位值", () => {
   const records = [
-    record({ id: "R-20261128-b", name: "乙需求", status: "开发中", priority: "P1", requester: "苏文广" }),
-    record({ id: "R-20261128-a", name: "甲需求", status: "开发中", priority: "未定级", requester: "" }),
-    record({ id: "R-20261127-x", name: "丙需求", status: "开发中", priority: "P2", requester: "李四" }),
+    record({ id: "R-20261128-b", name: "乙需求", status: "开发中", requester: "苏文广" }),
+    record({ id: "R-20261128-a", name: "甲需求", status: "开发中", requester: "" }),
+    record({ id: "R-20261127-x", name: "丙需求", status: "开发中", requester: "李四" }),
   ];
   const text = formatRequirementList({ kind: "status", status: "开发中" }, records, records);
   const lines = text.split("\n");
   assert.equal(lines[0], "开发中 · 进行中需求 3 条");
   assert.equal(lines[1], "");
-  // 四段齐全 + 同日按短名倒序（b 在 a 前）+ 跨日按 ID 倒序（20261128 在 20261127 前）
-  assert.equal(lines[2], "1. R-20261128-b · 乙需求 · P1 · 苏文广");
-  assert.equal(lines[3], "2. R-20261128-a · 甲需求 · 未定级 · 未记录");
-  assert.equal(lines[4], "3. R-20261127-x · 丙需求 · P2 · 李四");
+  // 三段齐全（ID · 名称 · 提出人，优先级已删除）+ 同日按短名倒序（b 在 a 前）+ 跨日按 ID 倒序
+  assert.equal(lines[2], "1. R-20261128-b · 乙需求 · 苏文广");
+  assert.equal(lines[3], "2. R-20261128-a · 甲需求 · 未记录");
+  assert.equal(lines[4], "3. R-20261127-x · 丙需求 · 李四");
 });
 
 // TC-REQLIST-10
@@ -164,12 +167,12 @@ test("TC-REQLIST-10 超过 40 条先排序再截断并注明总数", () => {
     // 故意乱序：ID 位序与数组下标相反
     const seq = String(40 - i).padStart(2, "0");
     records.push(
-      record({ id: `R-202611${seq}-x`, name: `需求${seq}`, priority: "P1", requester: "苏文广" }),
+      record({ id: `R-202611${seq}-x`, name: `需求${seq}`, status: "开发中", requester: "苏文广" }),
     );
   }
-  const text = formatRequirementList({ kind: "priority", priority: "P1" }, records, records);
+  const text = formatRequirementList({ kind: "status", status: "开发中" }, records, records);
   const lines = text.split("\n");
-  assert.equal(lines[0], "P1 级 · 进行中需求 41 条");
+  assert.equal(lines[0], "开发中 · 进行中需求 41 条");
   const itemLines = lines.filter((line) => /^\d+\. /.test(line));
   assert.equal(itemLines.length, 40);
   // 排序生效：第一条是最大 ID
@@ -179,7 +182,7 @@ test("TC-REQLIST-10 超过 40 条先排序再截断并注明总数", () => {
 
 // TC-REQLIST-11
 test("TC-REQLIST-11 无命中给固定文案", () => {
-  const text = formatRequirementList({ kind: "priority", priority: "P3" }, [], FILTER_FIXTURE);
+  const text = formatRequirementList({ kind: "status", status: "待发布" }, [], FILTER_FIXTURE);
   assert.equal(text, "暂无符合条件的需求。");
 });
 
@@ -213,7 +216,7 @@ test("TC-REQLIST-13 读池跳过坏 manifest，不影响其余", () => {
   // 合法 JSON 但缺 id：同样跳过，不能让清单里冒出空 ID 行
   writeManifest(root, "待发布", "R-d", { name: "D" });
   // 空名字：保留条目，格式化时退化占位值（与桥接侧一致，不用「跳过」掩盖数据问题）
-  writeManifest(root, "开发中", "R-e", { id: "R-e", name: "", priority: "P2" });
+  writeManifest(root, "开发中", "R-e", { id: "R-e", name: "", priority: "P2" }); // 老字段，应被忽略
 
   const got = readRequirements(root);
   assert.deepEqual(got.map((r) => r.id).sort(), ["R-a", "R-b", "R-e"]);
@@ -221,10 +224,9 @@ test("TC-REQLIST-13 读池跳过坏 manifest，不影响其余", () => {
   const empty = got.find((r) => r.id === "R-e");
   // 名字为空（manifest 缺 name）时退化为需求ID，而不是留一个空段
   assert.equal(empty?.name, "R-e");
-  assert.equal(empty?.priority, "P2");
   assert.equal(empty?.requester, "");
   const text = formatRequirementList({ kind: "status", status: "开发中" }, got, got);
-  assert.ok(text.includes(". R-e · R-e · P2 · 未记录"), text);
+  assert.ok(text.includes(". R-e · R-e · 未记录"), text);
 });
 
 // TC-REQLIST-21
@@ -245,15 +247,15 @@ test("TC-REQLIST-21 没有需求池时给可读文案且不抛错", () => {
 // TC-REQLIST-22
 test("TC-REQLIST-22 同 ID 跨阶段只保留靠后阶段那份", () => {
   const root = makePool();
-  writeManifest(root, "分析中", "R-20261101-x", { id: "R-20261101-x", name: "旧", priority: "P3" });
-  writeManifest(root, "开发中", "R-20261101-x", { id: "R-20261101-x", name: "新", priority: "P1" });
-  writeManifest(root, "测试中", "R-20261102-y", { id: "R-20261102-y", name: "Y", priority: "P2" });
+  writeManifest(root, "分析中", "R-20261101-x", { id: "R-20261101-x", name: "旧" });
+  writeManifest(root, "开发中", "R-20261101-x", { id: "R-20261101-x", name: "新" });
+  writeManifest(root, "测试中", "R-20261102-y", { id: "R-20261102-y", name: "Y" });
 
   const got = readRequirements(root);
   assert.equal(got.length, 2);
   const dup = got.find((r) => r.id === "R-20261101-x");
   assert.equal(dup?.status, "开发中");
-  assert.equal(dup?.priority, "P1");
+  assert.equal(dup?.name, "新");
 
   const text = formatRequirementList({ kind: "status", status: "开发中" }, filterRequirements(got, { kind: "status", status: "开发中" }), got);
   assert.equal(text.split("\n")[0], "开发中 · 进行中需求 1 条");

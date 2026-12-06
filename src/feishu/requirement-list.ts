@@ -1,12 +1,13 @@
 /**
- * 需求清单斜杠命令（`/req-analysis` `/req-dev` `/req-test` `/req-release`
- * `/req-p0`~`/req-p3` `/req-by <姓名>`）的实现 —— 只读「知识库/需求池」并排版成清单。
+ * 需求清单斜杠命令（`/req-analysis` `/req-dev` `/req-test` `/req-release` `/req-by <姓名>`）
+ * 的实现 —— 只读「知识库/需求池」并排版成清单。
  *
  * 设计要点（见 知识库/需求池/开发中/R-20261128-飞书斜杠需求筛选/02-设计*.md）：
  * - 纯函数 + 唯一一处 IO（`readRequirements`）：解析、过滤、排序、排版都能在单测里直接跑；
- * - **只读**，绝不写需求池 —— 优先级由 Pi 侧（`kb_need_create` / `kb_need_set_priority`）写入；
- * - 状态即目录名、提出人在 `manifest.json` 的 `requester_name`、
- *   优先级在 `priority`（2026-11-28 起才有，存量缺失即「未定级」）；
+ * - **只读**，绝不写需求池；
+ * - 状态即目录名、提出人在 `manifest.json` 的 `requester_name`，**不看优先级**
+ *   （2026-12-06 用户要求去掉优先级功能，`/req-p0`~`/req-p3` 一并删除；
+ *   存量 manifest 里的 `priority` 字段一律忽略，不读不写不报错）；
  * - 同一需求ID 可能同时存在于多个阶段目录（阶段迁移留下的副本），按「靠后阶段优先」去重。
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -18,13 +19,7 @@ export const REQUIREMENT_STATUS_DIRS = ["分析中", "开发中", "测试中", "
 
 export type RequirementStatus = (typeof REQUIREMENT_STATUS_DIRS)[number];
 
-/** 优先级取值（与其他端无关，只是需求池档案字段） */
-export const REQUIREMENT_PRIORITIES = ["P0", "P1", "P2", "P3"] as const;
-
-export type RequirementPriority = (typeof REQUIREMENT_PRIORITIES)[number];
-
-/** 未定级 / 提出人未登记的占位文案 */
-export const UNRATED_PRIORITY = "未定级";
+/** 提出人未登记的占位文案 */
 export const UNKNOWN_REQUESTER = "未记录";
 
 /** 单条清单的条数上限：超过只列前 40 条并注明总数 */
@@ -33,13 +28,11 @@ export const MAX_LISTED_REQUIREMENTS = 40;
 /** 需求池相对工作区的路径 */
 export const REQUIREMENT_POOL_SEGMENTS = ["知识库", "需求池"] as const;
 
-/** 一条进行中需求（清单里只展示这四个字段） */
+/** 一条进行中需求（清单里只展示这三个字段） */
 export type RequirementRecord = {
   id: string;
   name: string;
   status: RequirementStatus;
-  /** 归一后的优先级：P0~P3 或「未定级」 */
-  priority: string;
   /** 提出人姓名，空串表示未记录 */
   requester: string;
 };
@@ -47,7 +40,6 @@ export type RequirementRecord = {
 /** 解析出的筛选意图 */
 export type RequirementListCommand =
   | { kind: "status"; status: RequirementStatus }
-  | { kind: "priority"; priority: RequirementPriority }
   | { kind: "requester"; name: string }
   /** `/req-by` 后面没写姓名 */
   | { kind: "requester-missing" };
@@ -60,14 +52,6 @@ const STATUS_COMMANDS: Record<string, RequirementStatus> = {
   "req-release": "待发布",
 };
 
-/** 斜杠命令名 → 优先级 */
-const PRIORITY_COMMANDS: Record<string, RequirementPriority> = {
-  "req-p0": "P0",
-  "req-p1": "P1",
-  "req-p2": "P2",
-  "req-p3": "P3",
-};
-
 /** `/req-by <姓名>`：命令名后必须跟姓名（允许中文姓名带空格之外的多余参数，多余部分忽略） */
 const BY_COMMAND = "req-by";
 
@@ -76,9 +60,7 @@ const BY_COMMAND = "req-by";
  */
 export function isRequirementListCommandName(name: string): boolean {
   return (
-    Object.prototype.hasOwnProperty.call(STATUS_COMMANDS, name) ||
-    Object.prototype.hasOwnProperty.call(PRIORITY_COMMANDS, name) ||
-    name === BY_COMMAND
+    Object.prototype.hasOwnProperty.call(STATUS_COMMANDS, name) || name === BY_COMMAND
   );
 }
 
@@ -100,22 +82,10 @@ export function parseRequirementListCommand(text: string): RequirementListComman
   const status = STATUS_COMMANDS[head];
   if (status) return { kind: "status", status };
 
-  const priority = PRIORITY_COMMANDS[head];
-  if (priority) return { kind: "priority", priority };
-
   const rest = normalized.slice(BY_COMMAND.length).trim();
   if (!rest) return { kind: "requester-missing" };
   // 姓名可能被人为加了空格（「苏 文广」），一律去掉空白再比
   return { kind: "requester", name: rest.replace(/\s+/g, "") };
-}
-
-/**
- * 归一化 manifest 里的 `priority`：大小写不敏感，非法值/缺失一律视为「未定级」。
- */
-export function normalizePriority(raw: unknown): string {
-  if (typeof raw !== "string") return UNRATED_PRIORITY;
-  const upper = raw.trim().toUpperCase();
-  return (REQUIREMENT_PRIORITIES as readonly string[]).includes(upper) ? upper : UNRATED_PRIORITY;
 }
 
 /**
@@ -147,7 +117,7 @@ function toRecord(raw: unknown, status: RequirementStatus): RequirementRecord | 
   if (!id) return undefined;
   const name = typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : id;
   const requester = typeof obj.requester_name === "string" ? obj.requester_name.trim() : "";
-  return { id, name, status, priority: normalizePriority(obj.priority), requester };
+  return { id, name, status, requester };
 }
 
 /**
@@ -212,7 +182,6 @@ export function filterRequirements(
   command: RequirementListCommand,
 ): RequirementRecord[] {
   if (command.kind === "status") return records.filter((r) => r.status === command.status);
-  if (command.kind === "priority") return records.filter((r) => r.priority === command.priority);
   if (command.kind === "requester") {
     const want = command.name.replace(/\s+/g, "");
     return records.filter((r) => r.requester.replace(/\s+/g, "") === want);
@@ -225,10 +194,9 @@ export function sortRequirements(records: RequirementRecord[]): RequirementRecor
   return [...records].sort((a, b) => b.id.localeCompare(a.id, "zh-Hans-CN"));
 }
 
-/** 首行的筛选名：状态名 / `P1 级` / `提出人 张三` */
+/** 首行的筛选名：状态名 / `提出人 张三` */
 function filterLabel(command: RequirementListCommand): string {
   if (command.kind === "status") return command.status;
-  if (command.kind === "priority") return `${command.priority} 级`;
   if (command.kind === "requester") return `提出人 ${command.name}`;
   return "";
 }
@@ -273,7 +241,7 @@ export function formatRequirementList(
     `${filterLabel(command)} · 进行中需求 ${sorted.length} 条`,
     "",
     ...shown.map(
-      (r, i) => `${i + 1}. ${r.id} · ${r.name} · ${r.priority} · ${r.requester || UNKNOWN_REQUESTER}`,
+      (r, i) => `${i + 1}. ${r.id} · ${r.name} · ${r.requester || UNKNOWN_REQUESTER}`,
     ),
   ];
   if (sorted.length > shown.length) {

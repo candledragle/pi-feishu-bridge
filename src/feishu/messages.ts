@@ -260,7 +260,6 @@ export function getCommandList(): string {
     "/req-dev — 开发中的需求清单",
     "/req-test — 测试中的需求清单",
     "/req-release — 待发布的需求清单",
-    "/req-p0 /req-p1 /req-p2 /req-p3 — 按优先级 P0~P3 列进行中需求",
     "/req-by <姓名> — 按需求提出人列进行中需求",
     "",
     "【任务池：只保留 /pool 面板】",

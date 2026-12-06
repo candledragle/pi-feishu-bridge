@@ -34,8 +34,6 @@ export type TaskDetail = {
   stage: string;
   createdAt: string;
   dir: string;
-  /** 优先级：由 Pi 侧（kb_need_set_priority）写入，这里只读展示，面板不提供修改 */
-  priority: string;
   requesterName: string;
   /** 任务目录下的 md 文件（含 bugs/ 等子目录时只列一层） */
   files: string[];
@@ -111,7 +109,6 @@ export function readTaskDetail(poolRoot: string, id: string): TaskDetailResult {
       stage: task.stage,
       createdAt: task.createdAt || str(manifest.created_at) || "—",
       dir: task.dir,
-      priority: str(manifest.priority) || "未定级",
       requesterName: str(manifest.requester_name) || "未记录",
       files: listTaskFiles(task.dir),
     },

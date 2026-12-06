@@ -46,7 +46,6 @@ export function buildTaskDetailView(
     `**任务集**：${detail.collection}`,
     `**阶段**：${kindLabel(detail.stage)}`,
     `**版本**：${detail.version}`,
-    `**优先级**：${detail.priority}（由 Pi 侧写入，面板不改）`,
     `**提出人**：${detail.requesterName}`,
     `**创建时间**：${detail.createdAt}`,
     `**目录**：\`${shortPath(cwd, detail.dir)}\``,

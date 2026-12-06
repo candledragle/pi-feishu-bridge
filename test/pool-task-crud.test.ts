@@ -181,7 +181,7 @@ test("TC-POOL-121 恢复：原路放回并从索引里移除；原路径被占�
 test("TC-POOL-122 详情视图：正文含关键字段，规划中给四个操作按钮，已推进只给归集按钮", () => {
   const { base, root } = makeWorkspace();
   const id = addTask(root, "看详情的任务");
-  // 优先级来自 Pi 侧写入，面板只读展示
+  // 老数据里可能还留着 manifest.priority（优先级功能 2026-12-06 已删除）：详情必须忽略它
   const manifestFile = join(root, "规划中", id, "manifest.json");
   const manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
   manifest.priority = "P1";
@@ -190,9 +190,10 @@ test("TC-POOL-122 详情视图：正文含关键字段，规划中给四个操�
   const built = buildTaskDetailView(root, base, id);
   assert.equal(built.ok, true);
   const body = built.view!.content;
-  for (const expect of [id, "看详情的任务", "临时池", "规划中", "P1", "01-需求.md"]) {
+  for (const expect of [id, "看详情的任务", "临时池", "规划中", "01-需求.md"]) {
     assert.ok(body.includes(expect), `详情里缺少「${expect}」：${body}`);
   }
+  assert.ok(!body.includes("优先级"), `详情不该再有优先级那一行：${body}`);
   const buttons = (built.view!.items as any[]).find((item) => item.kind === "buttons").buttons;
   assert.deepEqual(
     buttons.map((btn: any) => btn.action.op),
@@ -377,11 +378,11 @@ test("TC-POOL-127 删除确认视图：摊开阶段/池/集/目录，确认按�
   assert.ok(promoted.view!.content.includes("待发布"), promoted.view!.content);
   assert.ok(promoted.view!.content.includes("需求群不会被解散"), promoted.view!.content);
 
-  // 详情里的未归集/未定级兜底文案
-  const plain = addTask(root, "没优先级");
+  // 详情里的未归集兜底文案（优先级字段已删除，不再有「未定级」兜底）
+  const plain = addTask(root, "没集");
   const detail = readTaskDetail(root, plain);
   assert.equal(detail.ok, true);
-  assert.equal(detail.detail!.priority, "未定级");
+  assert.equal("priority" in detail.detail!, false, "详情对象不该再有 priority 字段");
   assert.equal(detail.detail!.collection, "未归集");
 });
 
