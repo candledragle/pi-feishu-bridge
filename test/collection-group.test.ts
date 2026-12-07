@@ -174,7 +174,8 @@ test("TC-POOL-164 草稿入池到非版本集：建群、群名带集名、不�
   const creates = chatCreates(calls);
   assert.equal(creates.length, 1, `草稿入普通集也要建群：${JSON.stringify(calls)}`);
   const groupName = (creates[0].data as { name?: string }).name ?? "";
-  assert.ok(groupName.startsWith("线上问题-R-20261206-"), `群名应带集名：${groupName}`);
+  // 需求 ID 带建单当天日期，不能写死具体日期（跨天后这条会假红）
+  assert.ok(/^线上问题-R-\d{8}-/.test(groupName), `群名应带集名：${groupName}`);
   assert.ok(!groupName.startsWith("v线上问题"), `普通集名不该被加 v 前缀：${groupName}`);
   // 纯函数口径：集名再长也截到 60 字，需求 ID 保得住
   const long = buildCollectionGroupName("很长的任务集名字".repeat(8), { id: "R-20261206-x", name: "名" });
